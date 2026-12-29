@@ -1,0 +1,11 @@
+.npmrc
+.env*
+node_modules/
+coverage/
+*.tgz
+*.log
+*.sqlite*
+HANDOFF.md
+项目导航.md
+/docs/DETAIL.zh.md
+/docs/preview.svg

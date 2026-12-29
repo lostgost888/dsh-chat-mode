@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dshChatModeBubbleGrad" x1="7" y1="7" x2="27" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F86F7"/>
+      <stop offset="100%" stop-color="#3367D6"/>
+    </linearGradient>
+    <mask id="dshChatModeCutout">
+      <rect x="0" y="0" width="36" height="36" fill="#FFFFFF"/>
+      <circle cx="13.5" cy="16.5" r="1.5" fill="#000000"/>
+      <circle cx="18" cy="16.5" r="1.5" fill="#000000"/>
+      <circle cx="22.5" cy="16.5" r="1.5" fill="#000000"/>
+      <path d="M26.5 18.2C26.5 21.6 29.4 24.5 32.8 24.5C29.4 24.5 26.5 27.4 26.5 30.8C26.5 27.4 23.6 24.5 20.2 24.5C23.6 24.5 26.5 21.6 26.5 18.2Z" fill="#000000"/>
+    </mask>
+  </defs>
+  <path
+    mask="url(#dshChatModeCutout)"
+    d="M18 7.5C11.65 7.5 6.5 11.75 6.5 17C6.5 19.38 7.56 21.56 9.32 23.22L8.15 27.28C7.98 27.86 8.56 28.36 9.11 28.11L13.54 26.08C14.94 26.36 16.44 26.5 18 26.5C24.35 26.5 29.5 22.25 29.5 17C29.5 11.75 24.35 7.5 18 7.5Z"
+    fill="url(#dshChatModeBubbleGrad)"
+  />
+  <path
+    d="M26.5 19.6C26.95 22.08 28.92 24.05 31.4 24.5C28.92 24.95 26.95 26.92 26.5 29.4C26.05 26.92 24.08 24.95 21.6 24.5C24.08 24.05 26.05 22.08 26.5 19.6Z"
+    fill="#2BA89C"
+  />
+</svg>

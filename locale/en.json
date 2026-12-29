@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chat (Local Memory)",
+    "description": "Choose 对话模式（本地记忆） when starting a new session. It neither replaces built-in Chat nor changes the default preset. Open 记忆库 (memory library) from the main or right sidebar to manage personas, conversation archives, knowledge cards, and images by model family. Archiving has no separate switch; use another preset to stop adding records. Automatic consolidation (自动后台静默整理) is on by default and may make extra model calls that consume quota or incur charges. Turn it off under Settings → Chat (Local Memory), then click 保存策略与白名单 (save policy and allowlist). Working directory and saving chat files (工作目录与聊天留存) is also on by default. The model may see the current working directory, and the assistant can save session images or notes with DSH's permission. This switch saves separately. Neither switch stops archiving or removes existing records or files. Chat, search, and media can still use the network. Library relocation (存储位置) takes effect when DSH restarts."
+  }
+}

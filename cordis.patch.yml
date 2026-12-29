@@ -1,0 +1,37 @@
+- insert:
+    - id: local-chat-kb-host
+      name: '@lostgost/dsh-chat-mode'
+    - id: preset-local-chat-kb
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: local-chat-kb
+        name: 对话模式（本地记忆）
+        description: 聊天、联网、媒体与家族记忆。默认可见工作目录，可按需保存本会话图片和留言；可在对话模式设置中关闭。
+        order: 0
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-executor-native
+            name: '@lostgost/dsh-chat-mode/native'

@@ -1,0 +1,79 @@
+{
+  "name": "@lostgost/dsh-chat-mode",
+  "version": "0.4.0",
+  "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-rc.1 <0.4.1-0" },
+  "description": "对话模式（本地记忆）：为 DeepSeek Harness 添加独立对话预设，按模型家族归档对话、管理人设和图片，不更改默认预设。",
+  "author": "lostgost",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lostgost888/dsh-chat-mode.git"
+  },
+  "homepage": "https://github.com/lostgost888/dsh-chat-mode#readme",
+  "bugs": { "url": "https://github.com/lostgost888/dsh-chat-mode/issues" },
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "chat", "local-memory"],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "latest"
+  },
+  "type": "module",
+  "icon": "icon.svg",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./native": "./src/chat-native.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "src/archive-management.js",
+    "src/chat-native.js",
+    "src/config.js",
+    "src/consolidator.js",
+    "src/family.js",
+    "src/index.js",
+    "src/kb-store.js",
+    "src/media-store.js",
+    "src/memory-desk.js",
+    "src/migration.js",
+    "src/persona.js",
+    "src/storage.js",
+    "src/tool-compat.js",
+    "src/tools.js",
+    "src/transport.js",
+    "src/workspace-save.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "docs/README.en.md",
+    "docs/CHANGELOG.en.md",
+    "docs/DETAIL.md",
+    "docs/DETAIL.en.md",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}
