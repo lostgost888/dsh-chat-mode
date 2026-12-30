@@ -390,6 +390,68 @@ test('CM-01 边界：严格拒绝数值偏移、跨年、夏令时 23/25 小时�
   assert.throws(() => parseLocalDateRangeToUtc('2026-02-30', '2026-02-30', { timeZone: 'Asia/Tokyo' }), { code: 'EBADOP' })
 })
 
+test('R2-05: archive cursor and gallery offset restart on a Host zone change', async t => {
+  const dir = makeTemp('desk-fix-zone-pages-')
+  const kb = new ChatKnowledgeBaseManager(dir)
+  const media = new ChatMediaStore({ kb, getAttachments: () => undefined })
+  t.after(() => { kb.closeAll(); removeTempDir(dir) })
+  for (let id = 1; id <= 26; id++) {
+    kb.recordTurn({
+      family: 'gpt', sessionId: 'desk-fix', turnNumber: id, userText: `Sample ${id}`, assistantText: 'OK',
+      createdAt: id === 26 ? '2026-12-30T15:30:00.000Z' : '2026-12-30T12:00:00.000Z',
+      attachments: [{ type: 'image', id: `sha256:${id.toString(16).padStart(64, '0')}`, name: `${id}.png`, origin: 'user' }],
+    })
+  }
+  let timeZone
+  const host = { kb, media, rootCtx: { get: key => key === 'timezoneSet' ? { get: () => ({ timeZone }) } : undefined } }
+  for (const [op, limit, cursor] of [['archive_list', 24, 2], ['image_list', 16, 16]]) {
+    const list = (pagination = {}) => handleDeskRequest(host, {
+      op, limit, family: 'gpt', dateTo: '2026-12-30', dateFrom: '2026-12-30', ...pagination,
+    }, { clientTimeZone: 'America/New_York' })
+    const ids = page => page.items.map(row => row.turnId ?? row.id)
+    timeZone = 'Asia/Tokyo'
+    const first = await list()
+    assert.equal(first.effectiveTimeZone, 'Asia/Tokyo')
+    assert.equal(first.nextBefore, cursor)
+    assert.deepEqual(ids(first), Array.from({ length: limit }, (_, n) => 25 - n))
+    const turnPage = { before: cursor, expectedTimeZone: first.effectiveTimeZone }
+    const tokyoNext = await list(turnPage)
+    assert.equal(tokyoNext.paginationReset, undefined)
+    assert.equal(ids(tokyoNext)[0], 25 - limit)
+
+    timeZone = 'Asia/Shanghai'
+    for (const pagination of [turnPage, { before: cursor }, { before: null, expectedTimeZone: 'Asia/Tokyo' }]) {
+      const reset = await list({ ...pagination, timeZone: 'Asia/Tokyo', offset: cursor })
+      assert.equal(reset.effectiveTimeZone, 'Asia/Shanghai')
+      assert.equal(reset.paginationReset, true)
+      assert.deepEqual(ids(reset), Array.from({ length: limit }, (_, n) => 26 - n))
+    }
+    const shanghai = await list()
+    assert.equal(shanghai.paginationReset, undefined)
+    const shanghaiNext = await list({ before: shanghai.nextBefore, expectedTimeZone: shanghai.effectiveTimeZone })
+    assert.deepEqual([...ids(shanghai), ...ids(shanghaiNext)], Array.from({ length: 26 }, (_, n) => 26 - n))
+
+    const undated = await list({ ...turnPage, dateFrom: undefined, dateTo: undefined })
+    assert.equal(undated.paginationReset, undefined)
+    assert.deepEqual(ids(undated), op === 'archive_list' ? [1] : Array.from({ length: 10 }, (_, n) => 10 - n))
+  }
+})
+
+test('R2-06: chat rejects offsets, honors named Host zones and falls back for auto or legacy values', () => {
+  const rootCtx = { get: key => key === 'timezoneSet' ? { get: () => ({ timeZone: configuredZone }) } : undefined }
+  let configuredZone
+  for (const value of ['+09:00', '+0900', '+09', '-08:30', 'UTC+09:00', 'GMT', 'utc', 'Asia/NotReal', 'auto', '']) {
+    configuredZone = value
+    assert.equal(normalizeIanaTimeZone(value), undefined, value)
+    assert.equal(resolveEffectiveTimeZone({ rootCtx, clientTimeZone: 'Asia/Shanghai' }), 'Asia/Shanghai', value)
+    assert.equal(resolveEffectiveTimeZone({ rootCtx, clientTimeZone: '+09:00' }), resolveSystemTimeZone(), value)
+  }
+  for (const value of ['UTC', 'Asia/Tokyo', 'Etc/GMT-9']) {
+    configuredZone = value
+    assert.equal(resolveEffectiveTimeZone({ rootCtx, clientTimeZone: 'Asia/Shanghai' }), value)
+  }
+})
+
 test('CM-01 管理台（方案 A）：前后端统一有效时区、显式徽标与迟到旧代际响应防污染', async t => {
   const dir = makeTemp('cm01-desk-')
   const kb = new ChatKnowledgeBaseManager(dir)

@@ -1,6 +1,6 @@
 {
   "name": "@lostgost/dsh-chat-mode",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "engines": { "dsh": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-rc.1 <0.4.1-0" },
   "description": "对话模式（本地记忆）：为 DeepSeek Harness 添加独立对话预设，按模型家族归档对话、管理人设和图片，不更改默认预设。",
   "author": "lostgost",

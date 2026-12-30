@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   .replace('exports.apply = apply', `exports.apply = apply
     exports.fixture = { storageScope, deskStore, deskInvalidate, getDeskRevision, updateDeskView, setDeskFamily, setDeskDraft,
-      useDeskRead, DeskSettingsEntry, DeskPersona, DeskRecords, DeskTurn, DeskCard, DeskFolder, DeskConfirm, DeskImage, DeskPagination,
+      useDeskRead, DeskSettingsEntry, DeskPersona, DeskRecords, DeskTurn, DeskCard, DeskFolder, DeskConfirm, DeskImage, DeskPagination, DeskFilters,
       DeskView, BoundDeskView, StorageSettings, StorageCheckPreview, StoragePaths, StorageHealth, ChatModeSettingsPanel }`)
 
 const paths = (dataDir = 'X:/记忆主目录', extra = {}) => ({ dataDir, mediaDir: null, personaDir: null, wikiDir: null, ...extra })
@@ -189,6 +189,121 @@ test('迟到的列表读取不能覆盖新筛选；突变失效后旧详情也�
   assert.equal(read(detailReq).data.turn.contentVersion, 2)
 })
 
+for (const [tab, op, cursor] of [['archive', 'archive_list', 2], ['images', 'image_list', 16]]) {
+  test(`R2-05: ${tab} switches back to page one across mounts and ignores late old-zone pages`, async () => {
+    let finishOldPage
+    let zone = 'Asia/Tokyo'
+    const row = name => tab === 'archive' ? { id: 25, sessionTitle: name } : { turnId: 25, imageId: 'image', name }
+    const f = fixture(request => {
+      if (request.op !== op) return { ok: true }
+      const page = { ok: true, effectiveTimeZone: zone, items: [row(zone)], nextBefore: cursor }
+      if (request.before != null && zone === 'Asia/Tokyo') return new Promise(resolve => { finishOldPage = () => resolve(page) })
+      if (request.expectedTimeZone && request.expectedTimeZone !== zone) page.paginationReset = true
+      return page
+    })
+    const filters = { query: '保留', sessionId: 's', dateFrom: '2026-12-30', dateTo: '' }
+    f.updateDeskView('grok', tab, { filters, input: { ...filters, query: '未提交' } })
+    const locale = { getSnapshot: () => ({ active: tab === 'images' ? 'en-US' : 'zh' }) }
+    const window = layout => {
+      const mount = f.mount(f.DeskRecords)
+      return () => mount({ family: 'grok', tab, state: f.getDesk(), layout, summary: {}, generation: f.getDeskRevision(), locale })
+    }
+    const main = window('main'), float = window('float')
+    const listItem = tree => nodes(tree).find(el => el.props.className === 'dcm-desk-item')
+    const pagination = tree => {
+      const nav = nodes(tree).find(el => el.type === f.DeskPagination)
+      return nav && f.DeskPagination(nav.props)
+    }
+    const getView = () => f.getDesk().views['grok:' + tab]
+    const notice = tree => nodes(tree).find(el => el.props.role === 'status' && el.children.includes(tab === 'images'
+      ? 'The time zone changed. You’re back on page 1.' : '时区已更改，已返回第一页。'))
+    const mountFilters = f.mount(f.DeskFilters)
+    const filterForm = tree => mountFilters(nodes(tree).find(el => el.type === f.DeskFilters).props)
+    main(); float(); await flush()
+    listItem(main()).props.onClick()
+    assert.ok(getView().selected)
+    const oldNext = button(pagination(main()), '下一页').props.onClick
+    oldNext()
+    main()
+    assert.equal(f.requests.filter(r => r.op === op).at(-1).before, cursor)
+    assert.equal(f.requests.filter(r => r.op === op).at(-1).expectedTimeZone, 'Asia/Tokyo')
+
+    zone = 'Asia/Shanghai'
+    float(); await flush()
+    const resetting = float()
+    assert.equal(listItem(resetting), undefined)
+    assert.equal(resetting.props['data-detail'], false)
+    assert.equal(getView().before, null)
+    assert.equal(getView().stack.length, 0)
+    assert.equal(getView().selected, null)
+    assert.equal(getView().filters.query, '保留')
+    assert.equal(getView().input.query, '未提交')
+
+    oldNext()
+    assert.equal(getView().before, null)
+    assert.equal(listItem(main()), undefined)
+    assert.equal(listItem(float()), undefined)
+    assert.equal(notice(float()), undefined, 'not yet back on page 1 while the replacement read is pending')
+    await flush()
+    assert.deepEqual(f.requests.filter(r => r.op === op).at(-1), {
+      ...token, op, family: 'grok', query: '保留', sessionId: 's', dateFrom: '2026-12-30', limit: tab === 'archive' ? 24 : 16,
+    })
+    assert.ok(listItem(float()).children.some(child => child?.children?.some(text => /Shanghai/.test(text))))
+    assert.ok(notice(float()))
+    finishOldPage()
+    await flush()
+    assert.ok(listItem(main()).children.some(child => child?.children?.some(text => /Shanghai/.test(text))))
+    assert.ok(notice(main()))
+    assert.equal(button(pagination(main()), '上一页').props.disabled, true)
+    assert.equal(getView().before, null)
+
+    if (tab === 'archive') {
+      button(pagination(main()), '下一页').props.onClick()
+      main(); await flush()
+      assert.equal(notice(main()), undefined, 'pagination clears the notice')
+      button(pagination(main()), '上一页').props.onClick()
+    } else {
+      filterForm(main()).props.onSubmit({ preventDefault() {} })
+      main(); await flush()
+      assert.equal(notice(main()), undefined, 'a new search clears the notice')
+    }
+
+    // A selection made on page one has no cursor; refreshing under a new zone still clears it.
+    main(); await flush()
+    listItem(main()).props.onClick()
+    assert.ok(getView().selected)
+    zone = 'Asia/Tokyo'
+    f.deskInvalidate()
+    main(); await flush(); main()
+    assert.equal(getView().selected, null)
+    assert.equal(getView().before, null)
+    main(); await flush()
+    assert.ok(notice(main()))
+    button(filterForm(main()), '清除筛选').props.onClick()
+    main(); await flush()
+    assert.equal(notice(main()), undefined, 'clearing filters clears the notice')
+  })
+}
+
+test('R2-05: undated pagination leaves the cursor and selection unchanged on a zone switch', async () => {
+  let zone = 'Asia/Tokyo'
+  const f = fixture(request => ({ ok: true, effectiveTimeZone: zone, items: [], nextBefore: request.before == null ? 2 : null }))
+  const mount = f.mount(f.DeskRecords)
+  const render = () => mount({ family: 'grok', tab: 'archive', state: f.getDesk(), layout: 'main', summary: {}, generation: f.getDeskRevision() })
+  f.updateDeskView('grok', 'archive', { selected: 25 })
+  render(); await flush()
+  const nav = nodes(render()).find(el => el.type === f.DeskPagination)
+  zone = 'Asia/Shanghai'
+  button(f.DeskPagination(nav.props), '下一页').props.onClick()
+  render(); await flush()
+  assert.equal(f.requests.at(-1).before, 2)
+  assert.equal(f.requests.at(-1).expectedTimeZone, undefined)
+  const tree = render()
+  assert.equal(tree.props['data-detail'], true)
+  assert.equal(f.getDesk().views['grok:archive'].stack.length, 1)
+  assert.equal(nodes(tree).some(el => el.children.includes('时区已更改，已返回第一页。')), false)
+})
+
 test('共享草稿不会被其他入口刷新重设版本；删除整轮需要确认并携带版本', async () => {
   const f = fixture()
   const turn = { id: 7, contentVersion: 1, userText: '旧话', assistantText: '原样', affectedCards: 2,
@@ -242,7 +357,7 @@ test('忘记仅删除所选一侧的指定区间；不同版本卡片拒绝旧�
 test('图库按关键词、会话和日期分页，原图仅在打开指定条目后读取', async () => {
   const image = { turnId: 10, imageId: 'selected-image', name: '例会照片', mediaType: 'image/png', origin: 'user' }
   const f = fixture(request => request.op === 'image_list'
-    ? { ok: true, items: [image], nextBefore: request.before == null ? 16 : null }
+    ? { ok: true, effectiveTimeZone: 'Asia/Tokyo', items: [image], nextBefore: request.before == null ? 16 : null }
     : { ok: true, mediaType: 'image/png', data: 'iVBORw0KGgo=' })
   const render = f.mount(f.DeskRecords)
   const view = () => render({ family: 'grok', tab: 'images', state: f.getDesk(), layout: 'main', summary: {}, generation: f.getDeskRevision() })
@@ -257,6 +372,7 @@ test('图库按关键词、会话和日期分页，原图仅在打开指定条�
   view()
   await flush()
   assert.equal(f.requests.at(-1).before, 16)
+  assert.equal(f.requests.at(-1).expectedTimeZone, 'Asia/Tokyo')
   tree = view()
   nodes(tree).find(el => el.type === 'button' && el.props.className === 'dcm-desk-item').props.onClick()
   const original = nodes(view()).find(el => el.type === f.DeskImage && !el.props.thumbnail)

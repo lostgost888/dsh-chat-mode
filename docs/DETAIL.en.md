@@ -25,6 +25,8 @@ Open **记忆库** (memory library) from the main sidebar or the chat's right si
 - **知识卡片** (knowledge cards): Edit them by hand or consolidate them from past conversations. If you correct or remove a source, derived content based on it is withdrawn. A card with other sources may be marked for review.
 - **图片** (images): The library archives only image attachments DSH can read from the session, including uploads and supported generation or editing results. URLs, path-only results, and unreadable old attachments don't count as originals. If you explicitly ask the assistant to inspect an original and the model supports images, the assistant can send the selected original to that model. Other sessions may still reference the same image in the family library.
 
+When you filter conversations or images by date, changing the time zone takes you back to page 1 the next time you turn the page or refresh. You don't need to re-enter your filters.
+
 ## Tool and file permissions
 
 **Tool allowlist.** Finding a tool doesn't authorize it. To allow extra tools, click **保存策略与白名单** (save policy and allowlist). Your route must also provide the tool. The plugin blocks known shell, general-purpose project write, desktop automation, session coordination, and subagent tools by name, and blocks tools with the `mnemon_` prefix. Other tools you add are still subject to host permissions.

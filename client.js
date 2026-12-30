@@ -40,6 +40,14 @@ window.__ModuleLoader__.load({
     var currentShowSettingsNav = true
     var nextRouteGroupId = 0
 
+    function usesEnglish(locale) {
+      try {
+        return String(locale?.getSnapshot?.()?.active || locale?.active || navigator.language || '').toLowerCase().startsWith('en')
+      } catch (_e) {
+        return false
+      }
+    }
+
     function workspaceStateLabel(value) {
       return value === true ? '开启' : value === false ? '关闭' : '未确认'
     }
@@ -273,7 +281,10 @@ window.__ModuleLoader__.load({
     }
 
     var EMPTY_FILTERS = { query: '', sessionId: '', dateFrom: '', dateTo: '' }
-    var EMPTY_VIEW = { input: EMPTY_FILTERS, filters: EMPTY_FILTERS, selected: null, before: null, stack: [] }
+    function deskPageStart() {
+      return { selected: null, selectionTimeZone: null, before: null, stack: [], expectedTimeZone: null, zoneResetNotice: false }
+    }
+    var EMPTY_VIEW = Object.assign({ input: EMPTY_FILTERS, filters: EMPTY_FILTERS }, deskPageStart())
 
     function updateDeskView(scope, family, tab, patch) {
       var store = deskStore(scope)
@@ -284,13 +295,13 @@ window.__ModuleLoader__.load({
     }
 
     function deskJump(scope, family, tab, selected) {
-      updateDeskView(scope, family, tab, { selected: selected })
+      updateDeskView(scope, family, tab, { selected: selected, selectionTimeZone: null })
       deskStore(scope).set({ tab: tab })
     }
 
     // Every response is associated with both its request and refresh generation.
     // Check the generation at settlement too, before React has rerendered other mounts.
-    function useDeskRead(request, enabled, generation, scope) {
+    function useDeskRead(request, enabled, generation, scope, requestEpoch) {
       var key = enabled ? JSON.stringify(request) : ''
       var [result, setResult] = React.useState(null)
       var [retry, setRetry] = React.useState(0)
@@ -298,12 +309,12 @@ window.__ModuleLoader__.load({
         if (!key) return
         var active = true
         function settle(value) {
-          if (active && deskRevision === generation) setResult(Object.assign({ key, scopeKey: scope?.key, generation, retry }, value))
+          if (active && deskRevision === generation) setResult(Object.assign({ key, scopeKey: scope?.key, generation, retry, requestEpoch }, value))
         }
         callApi(JSON.parse(key), scope).then(function (data) { settle({ data }) }, function (error) { settle({ error }) })
         return function () { active = false }
-      }, [key, generation, retry, scope?.key])
-      var matching = result && result.key === key && result.scopeKey === scope?.key ? result : {}
+      }, [key, generation, retry, scope?.key, requestEpoch])
+      var matching = result && result.key === key && result.scopeKey === scope?.key && result.requestEpoch === requestEpoch ? result : {}
       var current = matching.generation === generation && matching.retry === retry ? matching : {}
       return { data: current.data, error: current.error, pending: Boolean(key && !current.data && !current.error),
         cached: matching.data, cachedGeneration: matching.generation,
@@ -698,8 +709,7 @@ window.__ModuleLoader__.load({
       function apply(event) {
         event.preventDefault()
         if (input.dateFrom && input.dateTo && input.dateFrom > input.dateTo) { setError('开始日期不能晚于结束日期。'); return }
-        updateDeskView(scope, family, tab, { filters: Object.assign({}, input, { query: input.query.trim(), sessionId: input.sessionId.trim() }),
-          selected: null, before: null, stack: [] })
+        updateDeskView(scope, family, tab, Object.assign(deskPageStart(), { filters: Object.assign({}, input, { query: input.query.trim(), sessionId: input.sessionId.trim() }) }))
       }
       return h('form', { className: 'dcm-desk-stack', onSubmit: apply, 'aria-label': '筛选' },
         h('div', { className: 'dcm-desk-filter-fields' },
@@ -708,7 +718,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'dcm-btn-group' },
           h('button', { type: 'submit', className: 'dcm-btn dcm-btn-primary', disabled: busy }, '搜索'),
-          deskButton('清除筛选', function () { setError(''); updateDeskView(scope, family, tab, { input: EMPTY_FILTERS, filters: EMPTY_FILTERS, selected: null, before: null, stack: [] }) }, { disabled: busy }),
+          deskButton('清除筛选', function () { setError(''); updateDeskView(scope, family, tab, Object.assign(deskPageStart(), { input: EMPTY_FILTERS, filters: EMPTY_FILTERS })) }, { disabled: busy }),
           view.filters.query && h('span', { className: 'dcm-badge' }, '关键词：' + view.filters.query),
           view.filters.sessionId && h('span', { className: 'dcm-badge' }, '已按会话筛选'),
           (view.filters.dateFrom || view.filters.dateTo) && h('span', { className: 'dcm-badge' }, (view.filters.dateFrom || '不限') + ' 至 ' + (view.filters.dateTo || '不限')),
@@ -718,11 +728,11 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DeskPagination({ scope, family, tab, view, next, busy }) {
+    function DeskPagination({ view, next, busy, move }) {
       return h('nav', { className: 'dcm-btn-group', 'aria-label': '分页' },
-        deskButton('上一页', function () { updateDeskView(scope, family, tab, { before: view.stack.at(-1), stack: view.stack.slice(0, -1) }) }, { disabled: busy || !view.stack.length }),
+        deskButton('上一页', function () { move(view.stack.at(-1), view.stack.slice(0, -1)) }, { disabled: busy || !view.stack.length }),
         h('span', { className: 'dcm-sub', role: 'status' }, '第 ' + (view.stack.length + 1) + ' 页'),
-        deskButton('下一页', function () { updateDeskView(scope, family, tab, { before: next, stack: view.stack.concat([view.before]) }) }, { disabled: busy || next == null }),
+        deskButton('下一页', function () { move(next, view.stack.concat([view.before])) }, { disabled: busy || next == null }),
       )
     }
 
@@ -733,16 +743,29 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DeskRecords({ family, tab, state, layout, summary, generation }) {
+    function DeskRecords({ family, tab, state, layout, summary, generation, locale }) {
       var scope = state.scope
       var view = state.views[family + ':' + tab] || EMPTY_VIEW
-      var selected = view.selected
       var filters = view.filters
       var busy = Boolean(state.busy[family])
-      var pagination = { scope, family, tab, view, busy }
+      var dated = tab !== 'cards' && Boolean(filters.dateFrom || filters.dateTo)
       var listRequest = { op: tab === 'archive' ? 'archive_list' : 'image_list', family, query: filters.query, before: view.before ?? undefined, limit: tab === 'images' ? 16 : 24 }
       if (tab !== 'cards') Object.keys(EMPTY_FILTERS).filter(function (key) { return key !== 'query' }).forEach(function (key) { listRequest[key] = filters[key] || undefined })
-      var list = useDeskRead(listRequest, tab !== 'cards', generation, scope)
+      if (dated && view.expectedTimeZone) listRequest.expectedTimeZone = view.expectedTimeZone
+      // The stack identity distinguishes a restarted first page from an earlier identical request in another mount.
+      var list = useDeskRead(listRequest, tab !== 'cards', generation, scope, dated ? view.stack : undefined)
+      var pageZone = list.data?.effectiveTimeZone
+      var reset = dated && Boolean(list.data?.paginationReset || (pageZone && view.selected != null && view.selectionTimeZone && pageZone !== view.selectionTimeZone))
+      function currentView() {
+        return deskRevision === generation && (deskStore(scope).get().views[family + ':' + tab] || EMPTY_VIEW) === view
+      }
+      React.useEffect(function () {
+        if (reset && currentView()) updateDeskView(scope, family, tab, Object.assign(deskPageStart(), { zoneResetNotice: true }))
+      }, [reset, view, scope, family, tab, generation])
+      var selected = reset ? null : view.selected
+      function move(before, stack) {
+        if (!reset && currentView()) updateDeskView(scope, family, tab, { before, stack, expectedTimeZone: dated ? pageZone : null, zoneResetNotice: false })
+      }
       var detailRequest = { op: tab === 'archive' ? 'archive_get' : 'card_get', family }
       detailRequest[tab === 'archive' ? 'turnId' : 'slug'] = selected
       var detail = useDeskRead(detailRequest, selected != null && tab !== 'images', generation, scope)
@@ -771,8 +794,9 @@ window.__ModuleLoader__.load({
         region?.focus()
       }, [family, tab, selected])
       function pick(id) {
+        if (reset || !currentView()) return
         if (id !== selected) focusTarget.current = id == null ? 'list' : 'detail'
-        updateDeskView(scope, family, tab, { selected: id })
+        updateDeskView(scope, family, tab, { selected: id, selectionTimeZone: dated && id != null ? pageZone : null })
       }
       var activeTz = normalizeClientZone(list.data && list.data.effectiveTimeZone)
         || normalizeClientZone(detail.data && detail.data.effectiveTimeZone)
@@ -817,10 +841,11 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dcm-desk-workspace', 'data-detail': selected != null, 'data-layout': layout },
         h('section', { className: 'dcm-desk-list', 'aria-label': resultLabel, ref: listRegion, tabIndex: -1 },
           h(DeskFilters, { key: family + ':' + tab, scope, family, tab, view, busy, timeZone: activeTz }),
-          !read.data ? deskReadStatus(read, '读取' + resultLabel) : h(React.Fragment, null,
+          reset ? deskStatus(usesEnglish(locale) ? 'Returning to page 1 in the current time zone…' : '正在按当前时区返回第一页…') : !read.data ? deskReadStatus(read, '读取' + resultLabel) : h(React.Fragment, null,
+            dated && view.zoneResetNotice && deskStatus(usesEnglish(locale) ? 'The time zone changed. You’re back on page 1.' : '时区已更改，已返回第一页。'),
             rows.length ? h('div', { className: tab === 'images' ? 'dcm-desk-gallery' : 'dcm-desk-stack' }, rows.map(result))
               : deskStatus(view.before != null ? '这一页没有记录，请返回上一页。' : '没有匹配的记录。可清除筛选或切换家族。'),
-            h(DeskPagination, Object.assign({ next }, pagination))),
+            h(DeskPagination, { next, view, busy, move })),
           tab === 'cards' && summary.data && h(DeskCardHistory, { family, state, history: summary.data.deletedHistory || [], timeZone: activeTz }),
         ),
         h('section', { className: 'dcm-desk-detail', 'aria-label': '当前记录详情', ref: detailRegion, tabIndex: -1 },
@@ -891,7 +916,7 @@ window.__ModuleLoader__.load({
       return h(BoundDeskView, Object.assign({}, props, { key: scope.key, scope, generation: catalog.cachedGeneration, pool }))
     }
 
-    function BoundDeskView({ layout, windowAction, windowLabel, activeRoute, scope, generation, pool }) {
+    function BoundDeskView({ layout, windowAction, windowLabel, activeRoute, scope, generation, pool, locale }) {
       var store = deskStore(scope)
       var state = React.useSyncExternalStore(subscribeDesk, store.get)
       var families = new Map()
@@ -956,7 +981,7 @@ window.__ModuleLoader__.load({
             : h(React.Fragment, null,
                 summary.data ? h(DeskOverview, { key: family, family, data: summary.data, busy, scope }) :
                   (family && summary.error && state.tab !== 'cards' ? deskReadStatus(summary, '读取家族概览') : null),
-                family && h(DeskRecords, { family, tab: state.tab, state, layout, summary, generation }),
+                family && h(DeskRecords, { family, tab: state.tab, state, layout, summary, generation, locale }),
               ),
         ),
       )
@@ -997,7 +1022,7 @@ window.__ModuleLoader__.load({
 
     function registerMemoryDesk(ctx) {
       ctx.slots.inject('main', function () {
-        return ctx.slots.register({ name: 'main', key: DESK_ID }, function () { return h(DeskView, { layout: 'main' }) })
+        return ctx.slots.register({ name: 'main', key: DESK_ID }, function () { return h(DeskView, { layout: 'main', locale: ctx.locale }) })
       })
       ctx.slots.inject('sidebar.panellist', function () {
         return ctx.slots.register({ name: 'sidebar.panellist', id: DESK_ID, order: 29, label: '记忆库' }, memoryIcon)
@@ -1020,8 +1045,8 @@ window.__ModuleLoader__.load({
               var info = props.useTabInfo()
               var model = props.useProjection('modelSelection')
               var route = model?.next ?? model?.lastUsed
-              var floating = info.panel.isFloating
-              return h(DeskView, { layout: floating ? 'float' : 'sidebar',
+               var floating = info.panel.isFloating
+               return h(DeskView, { layout: floating ? 'float' : 'sidebar', locale: ctx.locale,
                 activeRoute: route && info.tab.visible ? { sessionId: props.sessionId, provider: route.provider, model: route.model } : null,
                 windowLabel: floating ? '停靠回右侧栏' : '在窗口中打开',
                 windowAction: function () {
@@ -2832,16 +2857,7 @@ window.__ModuleLoader__.load({
                 name: 'settings.section',
                 id: SETTINGS_ID,
                 order: 28,
-                label: function () {
-                  var activeLocale = ''
-                  try {
-                    var snap = ctx.locale && typeof ctx.locale.getSnapshot === 'function' ? ctx.locale.getSnapshot() : null
-                    activeLocale = String((snap && snap.active) || (ctx.locale && ctx.locale.active) || navigator.language || '').toLowerCase()
-                  } catch (_e) {
-                    activeLocale = 'zh'
-                  }
-                  return activeLocale.startsWith('en') ? 'Chat (Local Memory)' : MODE_ZH
-                },
+                label: function () { return usesEnglish(ctx.locale) ? 'Chat (Local Memory)' : MODE_ZH },
                 inject: function () { return {} },
               }, ChatModeSettingsPanel)
             } catch (_e) {

@@ -30,6 +30,14 @@ function describeTurn(turn) {
   return { ...turn, attachments: turn.attachments.map(a => archiveImageId(a) ? { ...a, imageId: archiveImageId(a) } : a) }
 }
 
+// A calendar page's cursor/offset is only valid for the effective zone that produced it.
+// The expected zone is a precondition, never an input to effective zone resolution.
+function deskPage(body, effectiveTimeZone) {
+  const dated = [body.dateFrom, body.dateTo].some(value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()))
+  const reset = dated && (body.before != null || body.expectedTimeZone != null) && body.expectedTimeZone !== effectiveTimeZone
+  return { before: reset ? undefined : body.before, ...(reset ? { paginationReset: true } : {}) }
+}
+
 /** Local desktop action, not an agent tool. Opening a directory uses the default opener, not “reveal its parent”. */
 async function openStoreFolder(layout, kind, family, getController) {
   const root = typeof layout === 'string' ? layout : layout.dataDir
@@ -104,8 +112,9 @@ export async function handleDeskRequest({ kb, media, rootCtx, getController, onP
       return { persona }
     }
     case 'archive_list': {
-      const page = kb.listArchive(family, { ...body, timeZone: effectiveTimeZone })
-      return { effectiveTimeZone, nextBefore: page.nextBefore, items: page.items.map(turn => ({ ...describeTurn(turn), userText: turn.userText.slice(0, 240), assistantText: turn.assistantText.slice(0, 240) })) }
+      const { before, ...reset } = deskPage(body, effectiveTimeZone)
+      const page = kb.listArchive(family, { ...body, before, timeZone: effectiveTimeZone })
+      return { effectiveTimeZone, ...reset, nextBefore: page.nextBefore, items: page.items.map(turn => ({ ...describeTurn(turn), userText: turn.userText.slice(0, 240), assistantText: turn.assistantText.slice(0, 240) })) }
     }
     case 'archive_get': return { effectiveTimeZone, turn: describeTurn(kb.getArchiveTurn(family, body.turnId)) }
     case 'archive_edit': case 'archive_delete': {
@@ -136,9 +145,10 @@ export async function handleDeskRequest({ kb, media, rootCtx, getController, onP
       return { overview: result.overview, overviewCleared: result.overviewSuppressed }
     }
     case 'image_list': {
-      const page = await media.list(family, { ...body, offset: body.before ?? 0, timeZone: effectiveTimeZone })
+      const { before, ...reset } = deskPage(body, effectiveTimeZone)
+      const page = await media.list(family, { ...body, offset: before ?? 0, timeZone: effectiveTimeZone })
       const next = page.offset + page.images.length
-      return { effectiveTimeZone, items: page.images, nextBefore: page.images.length && next < page.total ? next : null, total: page.total, ...(page.warning ? { warning: page.warning } : {}) }
+      return { effectiveTimeZone, ...reset, items: page.images, nextBefore: page.images.length && next < page.total ? next : null, total: page.total, ...(page.warning ? { warning: page.warning } : {}) }
     }
     case 'image_read': {
       const item = await media.read(family, body.turnId, body.imageId, { thumbnail: body.thumbnail === true })

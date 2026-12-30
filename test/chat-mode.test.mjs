@@ -1077,7 +1077,7 @@ test('5. Client module, dynamic settings.section slot, and static metadata integ
   const zh = JSON.parse(readFileSync(join(PKG_ROOT, 'locale', 'zh.json'), 'utf8'))
   const en = JSON.parse(readFileSync(join(PKG_ROOT, 'locale', 'en.json'), 'utf8'))
   assert.equal(pkg.name, '@lostgost/dsh-chat-mode')
-  assert.equal(pkg.version, '0.4.1')
+  assert.equal(pkg.version, '0.4.2')
   assert.ok(pkg.files.includes('src/timezone.js'))
   assert.equal(Object.hasOwn(pkg, 'private'), false)
   assert.equal(pkg.license, 'MIT')
