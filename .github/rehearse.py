@@ -1,9 +1,10 @@
-"""Read-only release check. No credentials, upload, tag creation or live publish."""
+"""Release verification and single-pack preparation. No credentials or live publish."""
 import base64
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -33,10 +34,11 @@ def git(*args):
 def npm(*args):
     command = 'npm.cmd' if os.name == 'nt' else 'npm'
     env = {k: v for k, v in os.environ.items() if k.upper() not in
-           {'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN'}}
+           {'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN',
+            'NPM_ID_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'}}
     env.update(NPM_CONFIG_OFFLINE='true', NPM_CONFIG_IGNORE_SCRIPTS='true')
     if args[0] == 'publish':
-        check('--dry-run' in args, 'Live publishing is disabled')
+        check('--dry-run' in args, 'Live publishing is disabled in rehearse.py')
         env['NPM_CONFIG_DRY_RUN'] = 'true'
     return json.loads(subprocess.check_output(
         [command, *args, '--offline', '--ignore-scripts', '--json', '--loglevel=error',
@@ -115,8 +117,21 @@ def fetch(url):
     return data
 
 
-def rehearse(version, allowed):
-    with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+def write_outputs(values):
+    output_path = os.environ.get('GITHUB_OUTPUT')
+    if not output_path:
+        return
+    with Path(output_path).open('a', encoding='utf-8') as stream:
+        for key, value in values.items():
+            text = str(value)
+            check('\n' not in text and '\r' not in text, f'Invalid output value for {key}')
+            stream.write(f'{key}={text}\n')
+
+
+def rehearse(version, allowed, stage=False):
+    runner_temp = Path(os.environ['RUNNER_TEMP']).resolve()
+    staged_archive = None
+    with tempfile.TemporaryDirectory(dir=runner_temp) as tmp:
         packed, = npm('pack', '--pack-destination', tmp)
         filename = packed['filename']
         check(filename == f'lostgost-{SLUG}-{version}.tgz', 'Wrong archive name')
@@ -139,19 +154,44 @@ def rehearse(version, allowed):
                   and meta['size'] == len(blob) and meta['entryCount'] == len(seen), 'Archive metadata mismatch')
         check(archive.read_bytes() == blob, 'Archive changed during dry-run')
 
-    # Read public metadata only. An existing version is never a publish candidate.
-    doc = json.loads(fetch(REGISTRY + NAME.replace('/', '%2f')))
-    check(doc['name'] == NAME, 'Wrong registry package')
-    previous = doc['versions'].get(version)
-    if previous:
-        check(previous['dist']['integrity'] == sri, 'Published version differs; bump the version')
-        check(fetch(f'https://github.com/{REPO}/releases/download/v{version}/{filename}') == blob,
-              'GitHub Release differs from rehearsal')
-        check(fetch(f'{REGISTRY}{NAME}/-/{SLUG}-{version}.tgz') == blob, 'npm download differs from rehearsal')
-        status = 'Already published: identical GitHub and npm bytes. No re-publish.'
-    else:
-        status = 'Version absent from the public index. Dry-run only; not published.'
-    summary = (f'### Dry-run only: {NAME}@{version}\n\n{status}\n\n'
+        # Read public metadata only. An existing version is never a publish candidate.
+        doc = json.loads(fetch(REGISTRY + NAME.replace('/', '%2f')))
+        check(doc['name'] == NAME, 'Wrong registry package')
+        previous = doc['versions'].get(version)
+        eligible = False
+        if previous:
+            check(previous['dist']['integrity'] == sri, 'Published version differs; bump the version')
+            check(fetch(f'https://github.com/{REPO}/releases/download/v{version}/{filename}') == blob,
+                  'GitHub Release differs from rehearsal')
+            check(fetch(f'{REGISTRY}{NAME}/-/{SLUG}-{version}.tgz') == blob, 'npm download differs from rehearsal')
+            status = 'Already published: identical GitHub and npm bytes. No re-publish.'
+        elif stage and os.environ.get('GITHUB_EVENT_NAME') == 'release':
+            raw_stage = os.environ.get('RELEASE_STAGE_DIR', '')
+            check(bool(raw_stage), 'RELEASE_STAGE_DIR is required when staging a release archive')
+            stage_dir = Path(raw_stage).resolve()
+            check(runner_temp in stage_dir.parents, 'RELEASE_STAGE_DIR must stay inside RUNNER_TEMP')
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir)
+            stage_dir.mkdir(parents=True, exist_ok=False)
+            staged_archive = stage_dir / filename
+            shutil.move(str(archive), str(staged_archive))
+            check(staged_archive.read_bytes() == blob, 'Staged archive bytes changed')
+            eligible = True
+            status = 'Verified single archive staged for isolated OIDC publish and Release upload.'
+        else:
+            status = 'Version absent from the public index. Dry-run only; not published.'
+
+    write_outputs({
+        'eligible': 'true' if eligible else 'false',
+        'tag': 'v' + version,
+        'version': version,
+        'filename': filename,
+        'size': len(blob),
+        'sha256': sha,
+        'integrity': sri,
+    })
+    heading = 'Staged for trusted publish' if eligible else 'Dry-run only'
+    summary = (f'### {heading}: {NAME}@{version}\n\n{status}\n\n'
                f'- `{filename}`: {len(seen)} files, {len(blob)} bytes\n'
                f'- SHA-256: `{sha}`\n- npm integrity: `{sri}`\n')
     print(summary)
@@ -160,10 +200,11 @@ def rehearse(version, allowed):
 
 
 if __name__ == '__main__':
-    check(sys.argv[1:] in (['preview'], ['dry-run']), 'Usage: rehearse.py preview|dry-run')
+    check(sys.argv[1:] in (['preview'], ['dry-run'], ['prepare']),
+          'Usage: rehearse.py preview|dry-run|prepare')
     package = manifest()
-    if sys.argv[1] == 'dry-run':
+    if sys.argv[1] in ('dry-run', 'prepare'):
         check_ref(package['version'])
-        rehearse(package['version'], preview(package))
+        rehearse(package['version'], preview(package), stage=(sys.argv[1] == 'prepare'))
     else:
         preview(package)

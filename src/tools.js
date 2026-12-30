@@ -7,6 +7,7 @@
  */
 
 import { familyLabelOf, resolveAgentRoute } from './family.js'
+import { formatDateTimeInZone, resolveEffectiveTimeZone } from './timezone.js'
 import { WORKSPACE_SAVE_TOOL } from './workspace-save.js'
 
 export const CHAT_KB_SEARCH_TOOL = 'chat_kb_search'
@@ -161,17 +162,8 @@ export function classifyToolCapability(name, description = '') {
   return 'other'
 }
 
-export function formatLocalDateTime(isoString, includeTime = true) {
-  const raw = String(isoString ?? '').trim()
-  if (!raw) return ''
-  const dt = new Date(raw)
-  if (Number.isNaN(dt.getTime())) {
-    return includeTime ? raw.slice(0, 16).replace('T', ' ') : raw.slice(0, 10)
-  }
-  const pad = n => String(n).padStart(2, '0')
-  const datePart = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
-  if (!includeTime) return datePart
-  return `${datePart} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+export function formatLocalDateTime(isoString, includeTime = true, options = {}) {
+  return formatDateTimeInZone(isoString, includeTime, options?.timeZone)
 }
 
 function objectSchema(properties, required = []) {
@@ -212,8 +204,10 @@ function resolveCurrentSessionTurnHint(agent) {
   return { sessionId, turnNumber: turnNumber > 0 ? turnNumber : 1 }
 }
 
-function formatSearchOutput(result) {
+function formatSearchOutput(result, timeZone) {
   const label = familyLabelOf(result.family)
+  const tzOpt = timeZone ? { timeZone } : undefined
+  const tzNote = timeZone ? `（时区：${timeZone}）` : ''
 
   if (result.exactCard !== undefined) {
     if (!result.exactCard) {
@@ -222,7 +216,7 @@ function formatSearchOutput(result) {
     const c = result.exactCard
     return [
       `# [${c.slug}] ${c.title} (${c.category})`,
-      `更新时间：${formatLocalDateTime(c.updatedAt, true)} | 卡片ID：#${c.cardUid ?? 0} | 修订号：v${c.revision ?? 1}${c.continuedFromSlug ? ` | 承接主卡：${c.continuedFromSlug}` : ''} | 标签：${c.tags.join(', ') || '无'} | 关联对话轮 ID：${c.sourceTurnIds.join(', ') || '无'}`,
+      `更新时间：${formatLocalDateTime(c.updatedAt, true, tzOpt)}${timeZone ? ` (${timeZone})` : ''} | 卡片ID：#${c.cardUid ?? 0} | 修订号：v${c.revision ?? 1}${c.continuedFromSlug ? ` | 承接主卡：${c.continuedFromSlug}` : ''} | 标签：${c.tags.join(', ') || '无'} | 关联对话轮 ID：${c.sourceTurnIds.join(', ') || '无'}`,
       '',
       c.content,
     ].join('\n')
@@ -234,18 +228,18 @@ function formatSearchOutput(result) {
     }
     const t = result.exactTurn
     const blocks = t.neighbors.map(n => [
-      `--- 轮次 #${n.id} (${formatLocalDateTime(n.createdAt, true)})${n.id === t.id ? ' [目标轮]' : ' [相邻上下文]'}${n.endReason && n.endReason !== 'complete' ? ` [状态: ${n.endReason}]` : ''} ---`,
+      `--- 轮次 #${n.id} (${formatLocalDateTime(n.createdAt, true, tzOpt)})${n.id === t.id ? ' [目标轮]' : ' [相邻上下文]'}${n.endReason && n.endReason !== 'complete' ? ` [状态: ${n.endReason}]` : ''} ---`,
       `用户：${n.userText}`,
       `助手：${n.assistantText}`,
     ].join('\n'))
     return [
-      `# ${label} 原始对话回溯（会话：${t.sessionTitle || t.sessionId} · 模型：${t.model || '未知'}）`,
+      `# ${label} 原始对话回溯（会话：${t.sessionTitle || t.sessionId} · 模型：${t.model || '未知'}${timeZone ? ` · 时区：${timeZone}` : ''}）`,
       '',
       ...blocks,
     ].join('\n\n')
   }
 
-  const sections = [`# ${label} 专属记忆检索结果`]
+  const sections = [`# ${label} 专属记忆检索结果${tzNote}`]
   if (result.cards.length === 0 && result.turns.length === 0) {
     sections.push('未检索到匹配的知识卡片或历史对话记录。可尝试更换关键词或放宽日期范围。')
     return sections.join('\n\n')
@@ -255,7 +249,7 @@ function formatSearchOutput(result) {
     sections.push('## 命中的知识卡片 (L1)')
     for (const c of result.cards) {
       sections.push([
-        `- **[${c.slug}] (${c.category} · #${c.cardUid ?? 0} · v${c.revision ?? 1}) ${c.title}** · 更新于 ${formatLocalDateTime(c.updatedAt, false)}${c.sourceTurnIds?.length ? ` · 溯源轮次: ${c.sourceTurnIds.join(',')}` : ''}`,
+        `- **[${c.slug}] (${c.category} · #${c.cardUid ?? 0} · v${c.revision ?? 1}) ${c.title}** · 更新于 ${formatLocalDateTime(c.updatedAt, false, tzOpt)}${c.sourceTurnIds?.length ? ` · 溯源轮次: ${c.sourceTurnIds.join(',')}` : ''}`,
         `  摘要：${c.summary}`,
         `  片段：${c.snippet}`,
       ].join('\n'))
@@ -266,7 +260,7 @@ function formatSearchOutput(result) {
     sections.push('## 命中的历史对话原话 (L2)')
     for (const t of result.turns) {
       sections.push([
-        `- **[turn_id=${t.turnId}] ${formatLocalDateTime(t.createdAt, true)}**${t.sessionTitle ? ` · 《${t.sessionTitle}》` : ''}`,
+        `- **[turn_id=${t.turnId}] ${formatLocalDateTime(t.createdAt, true, tzOpt)}**${t.sessionTitle ? ` · 《${t.sessionTitle}》` : ''}`,
         `  用户：${t.userSnippet}`,
         `  助手：${t.assistantSnippet}`,
       ].join('\n'))
@@ -287,7 +281,7 @@ function imageSearchOutput(route, text, extra = {}) {
   return { family: route.family, text, cardCount: 0, turnCount: 0, ...extra }
 }
 
-async function searchImages(media, rootCtx, route, args, signal) {
+async function searchImages(media, rootCtx, route, args, signal, timeZone) {
   const output = (text, extra) => imageSearchOutput(route, text, extra)
   if (!media) return output('当前宿主没有图片归档服务；未读取任何图片。')
   if (args.read_image === true) {
@@ -336,21 +330,23 @@ async function searchImages(media, rootCtx, route, args, signal) {
   }
   if (args.image_id !== undefined) return output('如确需查看该图，请明确传入 read_image=true，并同时提供列表返回的 turn_id 与 image_id；未发送图片。')
   const { images, total } = await media.list(route.family, {
-    query: args.query, turnId: args.turn_id, dateFrom: args.date_from, dateTo: args.date_to,
+    query: args.query, turnId: args.turn_id, dateFrom: args.date_from, dateTo: args.date_to, timeZone,
     limit: Number.isSafeInteger(args.limit) ? Math.min(Math.max(args.limit, 1), 20) : 6,
   })
-  if (!images.length) return output(`[${route.familyLabel} 图片归档] 未找到符合条件的图片条目。`)
+  if (!images.length) return output(`[${route.familyLabel} 图片归档] 未找到符合条件的图片条目${timeZone ? `（时区：${timeZone}）` : ''}。`)
+  const tzOpt = timeZone ? { timeZone } : undefined
   return output([
-    `# ${route.familyLabel} 图片归档（匹配 ${total} 张，仅列元数据）`,
-    ...images.map(item => `- turn_id=${item.turnId} image_id=${item.imageId} | ${formatLocalDateTime(item.createdAt)} | ${item.sessionTitle || item.sessionId} | ${item.name || '未命名'} | ${item.origin} | ${item.status === 'available' ? '已留存' : item.status === 'pending' ? '待核验' : '原图不可用'}`),
+    `# ${route.familyLabel} 图片归档（匹配 ${total} 张，仅列元数据${timeZone ? ` · 时区：${timeZone}` : ''}）`,
+    ...images.map(item => `- turn_id=${item.turnId} image_id=${item.imageId} | ${formatLocalDateTime(item.createdAt, true, tzOpt)} | ${item.sessionTitle || item.sessionId} | ${item.name || '未命名'} | ${item.origin} | ${item.status === 'available' ? '已留存' : item.status === 'pending' ? '待核验' : '原图不可用'}`),
     '只有用户明确要求看某张图时，才传 read_image=true、该条目的 turn_id 与 image_id。',
   ].join('\n'))
 }
 
-export function createChatKbTools({ kb, rootCtx, fallbackAgent, media }) {
+export function createChatKbTools({ kb, rootCtx, fallbackAgent, media, getStepMessages }) {
   const searchTool = {
     name: CHAT_KB_SEARCH_TOOL,
-    description: '检索当前模型家族专属知识卡片、历史对话原话或归档图片。传 query 按关键词检索，slug 读卡片，turn_id 回溯原话。找图用 scope="images"，可按聊天文字、文件名或日期筛选，只返回元数据；只有用户明确要求看某张图时，才用 read_image=true 与列表返回的 turn_id、image_id 精确读取。日期参数按用户本地公历日解释。',
+    host: 'independent',
+    description: '检索当前模型家族专属知识卡片、历史对话原话或归档图片。传 query 按关键词检索，slug 读卡片，turn_id 回溯原话。找图用 scope="images"，可按聊天文字、文件名或日期筛选，只返回元数据；只有用户明确要求看某张图时，才用 read_image=true 与列表返回的 turn_id、image_id 精确读取。日期参数按当前对话有效时区的公历日解释。',
     parameters: objectSchema({
       query: {
         type: 'string',
@@ -427,8 +423,13 @@ export function createChatKbTools({ kb, rootCtx, fallbackAgent, media }) {
       const activeAgent = exec?.agent ?? fallbackAgent
       // R2a fix: use the current step's recorded request header rather than next-step pending selection!
       const route = resolveAgentRoute(activeAgent, rootCtx, { preferRecordedHeader: true })
+      const timeZone = resolveEffectiveTimeZone({
+        rootCtx,
+        agent: activeAgent,
+        proposedMessages: typeof getStepMessages === 'function' ? getStepMessages(activeAgent) : undefined,
+      })
       if (safeArgs.scope === 'images' || safeArgs.image_id !== undefined || safeArgs.read_image === true) {
-        return searchImages(media, rootCtx, route, safeArgs, exec?.signal)
+        return searchImages(media, rootCtx, route, safeArgs, exec?.signal, timeZone)
       }
       const result = kb.search(route.family, {
         query: safeArgs.query,
@@ -438,8 +439,9 @@ export function createChatKbTools({ kb, rootCtx, fallbackAgent, media }) {
         dateFrom: safeArgs.date_from,
         dateTo: safeArgs.date_to,
         limit: safeArgs.limit,
+        timeZone,
       })
-      const text = formatSearchOutput(result)
+      const text = formatSearchOutput(result, timeZone)
       return {
         family: result.family,
         text,
@@ -451,6 +453,7 @@ export function createChatKbTools({ kb, rootCtx, fallbackAgent, media }) {
 
   const noteTool = {
     name: CHAT_KB_NOTE_TOOL,
+    host: 'independent',
     description: '将用户明确要求记住的偏好、设定、近况或备忘立即写入当前模型家族的对话专属知识库卡片。未传 slug 时总是安全新建独立卡片；若传 slug 更新已有卡片，必须先用 chat_kb_search 读取最新内容，并同时传入 expected_card_uid 与 expected_revision（缺少任一条件将被拒绝，防止盲覆盖用户更正或同名重建卡片）。',
     parameters: objectSchema(
       {

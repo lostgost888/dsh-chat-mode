@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { sanitizeFamilyId } from './family.js'
-import { parseLocalDateRangeToUtc } from './kb-store.js'
+import { appendUtcRangeSql, parseLocalDateRangeToUtc } from './kb-store.js'
 import { familyPaths } from './storage.js'
 
 const IMAGE_ID = /^sha256:[a-f0-9]{64}$/
@@ -175,10 +175,10 @@ export class ChatMediaStore {
   }
 
   async list(family, opts = {}) {
-    const { offset = 0, limit = 24, query, sessionId, turnId, dateFrom, dateTo } = opts
+    const { offset = 0, limit = 24, query, sessionId, turnId, dateFrom, dateTo, timeZone } = opts
     const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
     const size = positiveInteger(limit) ? Math.min(limit, 100) : 24
-    const range = parseLocalDateRangeToUtc(dateFrom, dateTo)
+    const range = parseLocalDateRangeToUtc(dateFrom, dateTo, { timeZone })
     const handle = this.kb.openExistingFamily(family)
     if (!handle || (turnId !== undefined && !positiveInteger(turnId))) {
       return { family: sanitizeFamilyId(family), images: [], total: 0, offset: skip, limit: size }
@@ -191,11 +191,10 @@ export class ChatMediaStore {
     const params = []
     for (const [value, condition] of [
       [sessionId, 'session_id = ?'], [positiveInteger(turnId) ? turnId : undefined, 'id = ?'],
-      [range.startUtc, 'created_at >= ?'], [range.endExclusiveUtc, 'created_at < ?'],
-      [range.endInclusiveUtc, 'created_at <= ?'],
     ]) {
       if (value !== undefined && value !== '') { where.push(condition); params.push(value) }
     }
+    appendUtcRangeSql(range, 'created_at', where, params)
     const terms = typeof query === 'string' ? query.trim().toLowerCase().split(/\s+/u).filter(Boolean) : []
     const sql = `SELECT ${TURN_COLUMNS} FROM turns WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC`
     const images = []

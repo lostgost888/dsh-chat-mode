@@ -6,7 +6,7 @@
 
 ## 安装与开始使用
 
-在 DSH 的「插件 → 添加插件」中输入 `@lostgost/dsh-chat-mode`，安装首个公开版本 **0.4.0**。
+在 DSH 的「插件 → 添加插件」中输入 `@lostgost/dsh-chat-mode` 安装并启用；各已发布版本的变更见[更新记录](CHANGELOG.md)。
 
 安装后按提示重启，新建会话并选 **对话模式（本地记忆）**。从主侧栏或聊天右侧栏打开 **记忆库**，选模型家族查看记录。在 **设置 → 对话模式（本地记忆）** 管理存储、整理和工具权限。见 [DSH 版本与测试范围](docs/DETAIL.md#宿主要求与测试范围)。
 
@@ -29,4 +29,5 @@
 | [Agy Link（dsh-agy-link）](https://github.com/amlyczz/dsh-agy-link) | 仅 `antigravity` 通道需要兼容的桥接及 MCP 配置；直连模型不需要。 |
 | [Grok Kit](https://github.com/MaRi23333/dsh-grok-kit) | 可选，使用已启用的 Grok 工具搜索、生成或编辑图片、处理视频任务。 |
 | [Codex Subscription](https://github.com/WSL043/dsh-codex-subscription) | 可选，使用其提供的 `codex_image_generate` 生成图片。 |
+| [对话时区（dsh-timezone-set）](https://github.com/lostgost888/dsh-timezone-set) | 可选，只读跟随已设定的对话时区解释记忆库公历日与显示时间；未安装或设为 `auto` 时跟随浏览器或本机时区。 |
 | [Mnemon（dsh-mnemon）](https://github.com/omdsh-dev/dsh-mnemon) | 可共存，不是依赖。本预设不使用它的工具或自动注入的记忆；其他预设仍按各自设置运行。 |

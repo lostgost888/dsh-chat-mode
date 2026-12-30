@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { sanitizeFamilyId } from './family.js'
 import { readFamilyPersona, resetFamilyPersona, saveFamilyPersona } from './persona.js'
 import { familyPaths } from './storage.js'
+import { resolveEffectiveTimeZone } from './timezone.js'
 
 const OPERATIONS = new Set([
   'desk_family',
@@ -51,8 +52,12 @@ async function openStoreFolder(layout, kind, family, getController) {
 }
 
 /** Adapter for the manager UI. No management operations are registered as conversation tools. */
-export async function handleDeskRequest({ kb, media, getController, onPersonaUpdated }, body) {
+export async function handleDeskRequest({ kb, media, rootCtx, getController, onPersonaUpdated }, body, options = {}) {
   if (!OPERATIONS.has(body.op)) return null
+  const effectiveTimeZone = resolveEffectiveTimeZone({
+    rootCtx,
+    clientTimeZone: options?.clientTimeZone ?? body?.clientTimeZone,
+  })
   const rootFolder = body.op === 'open_folder' && body.family === undefined
   const family = body.family
   const layout = kb.layout ?? kb.dataRoot
@@ -70,6 +75,7 @@ export async function handleDeskRequest({ kb, media, getController, onPersonaUpd
       try { persona = readFamilyPersona(layout, family) } catch (err) { personaError = err?.message ?? String(err) }
       return {
         family,
+        effectiveTimeZone,
         rootPath: resolve(kb.dataRoot),
         path: paths.dataDir,
         paths,
@@ -98,10 +104,10 @@ export async function handleDeskRequest({ kb, media, getController, onPersonaUpd
       return { persona }
     }
     case 'archive_list': {
-      const page = kb.listArchive(family, body)
-      return { nextBefore: page.nextBefore, items: page.items.map(turn => ({ ...describeTurn(turn), userText: turn.userText.slice(0, 240), assistantText: turn.assistantText.slice(0, 240) })) }
+      const page = kb.listArchive(family, { ...body, timeZone: effectiveTimeZone })
+      return { effectiveTimeZone, nextBefore: page.nextBefore, items: page.items.map(turn => ({ ...describeTurn(turn), userText: turn.userText.slice(0, 240), assistantText: turn.assistantText.slice(0, 240) })) }
     }
-    case 'archive_get': return { turn: describeTurn(kb.getArchiveTurn(family, body.turnId)) }
+    case 'archive_get': return { effectiveTimeZone, turn: describeTurn(kb.getArchiveTurn(family, body.turnId)) }
     case 'archive_edit': case 'archive_delete': {
       const patch = { expectedVersion: body.expectedVersion }
       if (body.op === 'archive_delete') patch.delete = true
@@ -130,9 +136,9 @@ export async function handleDeskRequest({ kb, media, getController, onPersonaUpd
       return { overview: result.overview, overviewCleared: result.overviewSuppressed }
     }
     case 'image_list': {
-      const page = await media.list(family, { ...body, offset: body.before ?? 0 })
+      const page = await media.list(family, { ...body, offset: body.before ?? 0, timeZone: effectiveTimeZone })
       const next = page.offset + page.images.length
-      return { items: page.images, nextBefore: page.images.length && next < page.total ? next : null, total: page.total, ...(page.warning ? { warning: page.warning } : {}) }
+      return { effectiveTimeZone, items: page.images, nextBefore: page.images.length && next < page.total ? next : null, total: page.total, ...(page.warning ? { warning: page.warning } : {}) }
     }
     case 'image_read': {
       const item = await media.read(family, body.turnId, body.imageId, { thumbnail: body.thumbnail === true })

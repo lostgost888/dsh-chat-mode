@@ -16,6 +16,7 @@
 
 import { familyLabelOf, sanitizeFamilyId } from './family.js'
 import { MAX_CARD_CONTENT_CHARS, normalizeCardSlug } from './kb-store.js'
+import { resolveSystemTimeZone } from './timezone.js'
 import { formatLocalDateTime } from './tools.js'
 
 export const CONSOLIDATOR_PURPOSE = 'chat-kb-consolidate'
@@ -259,6 +260,7 @@ function buildConsolidationPromptPayload(
   windowedTurns,
   maxTotalChars = MAX_TOTAL_PROMPT_CHARS,
   systemPromptChars = CONSOLIDATOR_SYSTEM_PROMPT.length,
+  timeZone = resolveSystemTimeZone(),
 ) {
   const maxUserChars = Math.max(4_000, maxTotalChars - Math.max(0, systemPromptChars))
   const label = familyLabelOf(family)
@@ -276,7 +278,7 @@ function buildConsolidationPromptPayload(
 
   const turnsText = windowedTurns.map((w) => {
     const { turn } = w
-    const localTimeStr = formatLocalDateTime(turn.createdAt, true)
+    const localTimeStr = formatLocalDateTime(turn.createdAt, true, { timeZone })
     const statusNote = turn.endReason && turn.endReason !== 'complete'
       ? ` · 结束状态: ${turn.endReason}${turn.endReason === 'max-tokens' ? '（输出达上限截断，请勿将残句当最终结论）' : ''}`
       : ''
@@ -284,7 +286,7 @@ function buildConsolidationPromptPayload(
       ? ` · [长文分段审阅 ${w.start}..${w.end}/${w.maxLen}${w.fullyRead ? ' 末段' : ' 未完待续'}]`
       : ''
     return [
-      `--- 对话轮 #${turn.id} (本地时间: ${localTimeStr}${turn.sessionTitle ? ` · 会话: ${turn.sessionTitle}` : ''}${statusNote}${windowNote}) ---`,
+      `--- 对话轮 #${turn.id} (本地时间 [${timeZone}]: ${localTimeStr}${turn.sessionTitle ? ` · 会话: ${turn.sessionTitle}` : ''}${statusNote}${windowNote}) ---`,
       `【用户】：\n${w.uSlice}`,
       `【助手】：\n${w.aSlice}`,
     ].join('\n')
@@ -414,6 +416,7 @@ export class KnowledgeConsolidator {
     this.settings = deps.settings
     this.resolveLlm = deps.resolveLlm
     this.resolveFallbackRoute = deps.resolveFallbackRoute ?? (() => undefined)
+    this.resolveTimeZone = deps.resolveTimeZone ?? resolveSystemTimeZone
     this.isFamilyBusy = deps.isFamilyBusy ?? (() => false)
     this.logger = deps.logger
     this.instanceId = `consolidator-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -778,6 +781,7 @@ export class KnowledgeConsolidator {
           windowedTurns,
           MAX_TOTAL_PROMPT_CHARS,
           CONSOLIDATOR_SYSTEM_PROMPT.length,
+          this.resolveTimeZone(windowedTurns),
         )
 
         let responseText

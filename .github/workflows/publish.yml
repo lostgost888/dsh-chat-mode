@@ -1,4 +1,4 @@
-name: Release rehearsal (no publish)
+name: Release and trusted publish
 
 on:
   release:
@@ -10,9 +10,12 @@ on:
         required: true
         type: string
 
-# Phase 1: no OIDC, credentials, asset uploads or registry writes.
 permissions:
   contents: read
+
+concurrency:
+  group: release-dsh-chat-mode-${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -22,11 +25,21 @@ jobs:
        (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease))
     uses: ./.github/workflows/ci.yml
 
-  rehearse:
+  pack:
     needs: verify
-    name: Pack once and simulate npm publish
+    name: Pack once and verify archive
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      eligible: ${{ steps.prep.outputs.eligible }}
+      tag: ${{ steps.prep.outputs.tag }}
+      version: ${{ steps.prep.outputs.version }}
+      filename: ${{ steps.prep.outputs.filename }}
+      size: ${{ steps.prep.outputs.size }}
+      sha256: ${{ steps.prep.outputs.sha256 }}
+      integrity: ${{ steps.prep.outputs.integrity }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +49,237 @@ jobs:
         with:
           node-version: '26.15.0'
           package-manager-cache: false
-      - name: Verify identity, archive and registry integrity (dry-run only)
+      - name: Verify identity, pack once and simulate npm publish
+        id: prep
         env:
           EXPECTED_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
-        run: python3 -B .github/rehearse.py dry-run
+          RELEASE_STAGE_DIR: ${{ runner.temp }}/release-stage
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            python3 -B .github/rehearse.py prepare
+          else
+            python3 -B .github/rehearse.py dry-run
+          fi
+      - name: Hand off verified single-pack archive
+        if: github.event_name == 'release' && steps.prep.outputs.eligible == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-tarball-${{ steps.prep.outputs.version }}
+          path: ${{ runner.temp }}/release-stage/${{ steps.prep.outputs.filename }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish_npm:
+    needs: [verify, pack]
+    if: >-
+      github.repository == 'lostgost888/dsh-chat-mode' &&
+      github.event_name == 'release' &&
+      !github.event.release.draft &&
+      !github.event.release.prerelease &&
+      needs.pack.outputs.eligible == 'true'
+    name: Publish to npm via OIDC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tarball-${{ needs.pack.outputs.version }}
+          path: ${{ runner.temp }}/npm-dist
+      - name: Verify single-pack digest and publish via OIDC
+        env:
+          DIST_DIR: ${{ runner.temp }}/npm-dist
+          EXPECTED_VERSION: ${{ needs.pack.outputs.version }}
+          EXPECTED_FILENAME: ${{ needs.pack.outputs.filename }}
+          EXPECTED_SIZE: ${{ needs.pack.outputs.size }}
+          EXPECTED_SHA256: ${{ needs.pack.outputs.sha256 }}
+          EXPECTED_INTEGRITY: ${{ needs.pack.outputs.integrity }}
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
+          NPM_CONFIG_AUDIT: 'false'
+          NPM_CONFIG_FUND: 'false'
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          dist_dir = Path(os.environ['DIST_DIR'])
+          entries = list(dist_dir.iterdir())
+          if len(entries) != 1 or not entries[0].is_file() or entries[0].name != os.environ['EXPECTED_FILENAME']:
+              raise SystemExit(f'Unexpected artifact contents: {[p.name for p in entries]}')
+          blob = entries[0].read_bytes()
+          sha = hashlib.sha256(blob).hexdigest()
+          sri = 'sha512-' + base64.b64encode(hashlib.sha512(blob).digest()).decode()
+          if str(len(blob)) != os.environ['EXPECTED_SIZE'] or sha != os.environ['EXPECTED_SHA256'] or sri != os.environ['EXPECTED_INTEGRITY']:
+              raise SystemExit('Downloaded tarball digest does not match verified pack output')
+
+          req = Request('https://registry.npmjs.org/@lostgost%2fdsh-chat-mode', headers={'Cache-Control': 'no-cache'})
+          with urlopen(req, timeout=30) as resp:
+              doc = json.loads(resp.read(16 * 1024 * 1024))
+          if os.environ['EXPECTED_VERSION'] in doc.get('versions', {}):
+              raise SystemExit(f"Version {os.environ['EXPECTED_VERSION']} already exists on npm; aborting publish")
+          PY
+          npm publish "${DIST_DIR}/${EXPECTED_FILENAME}" \
+            --provenance \
+            --ignore-scripts \
+            --access=public \
+            --tag=latest \
+            --registry=https://registry.npmjs.org/
+
+  upload_release_asset:
+    needs: [verify, pack, publish_npm]
+    if: >-
+      github.repository == 'lostgost888/dsh-chat-mode' &&
+      github.event_name == 'release' &&
+      !github.event.release.draft &&
+      !github.event.release.prerelease &&
+      needs.pack.outputs.eligible == 'true'
+    name: Upload identical archive to GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tarball-${{ needs.pack.outputs.version }}
+          path: ${{ runner.temp }}/gh-dist
+      - name: Verify single-pack digest and attach to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIST_DIR: ${{ runner.temp }}/gh-dist
+          EXPECTED_TAG: ${{ needs.pack.outputs.tag }}
+          EXPECTED_FILENAME: ${{ needs.pack.outputs.filename }}
+          EXPECTED_SIZE: ${{ needs.pack.outputs.size }}
+          EXPECTED_SHA256: ${{ needs.pack.outputs.sha256 }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          dist_dir = Path(os.environ['DIST_DIR'])
+          entries = list(dist_dir.iterdir())
+          if len(entries) != 1 or not entries[0].is_file() or entries[0].name != os.environ['EXPECTED_FILENAME']:
+              raise SystemExit(f'Unexpected artifact contents: {[p.name for p in entries]}')
+          tarball = entries[0]
+          blob = tarball.read_bytes()
+          sha = hashlib.sha256(blob).hexdigest()
+          if str(len(blob)) != os.environ['EXPECTED_SIZE'] or sha != os.environ['EXPECTED_SHA256']:
+              raise SystemExit('Downloaded tarball digest does not match verified pack output')
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          tag = os.environ['EXPECTED_TAG']
+          info = json.loads(subprocess.check_output([
+              'gh', 'release', 'view', tag, '--repo', repo, '--json', 'isDraft,isPrerelease,assets'
+          ], text=True))
+          if info['isDraft'] or info['isPrerelease']:
+              raise SystemExit('Target GitHub Release became draft or prerelease')
+          existing = [a for a in info.get('assets', []) if a.get('name') == tarball.name]
+          if existing:
+              digest = existing[0].get('digest', '')
+              if digest != f'sha256:{sha}' or existing[0].get('size') != len(blob):
+                  raise SystemExit('Existing GitHub Release asset differs from verified tarball')
+              print(f'Identical asset {tarball.name} already present on Release {tag}')
+          else:
+              subprocess.run([
+                  'gh', 'release', 'upload', tag, str(tarball), '--repo', repo
+              ], check=True)
+          PY
+
+  verify_release:
+    needs: [pack, publish_npm, upload_release_asset]
+    if: >-
+      github.repository == 'lostgost888/dsh-chat-mode' &&
+      github.event_name == 'release' &&
+      !github.event.release.draft &&
+      !github.event.release.prerelease &&
+      needs.pack.outputs.eligible == 'true'
+    name: Verify npm provenance and Release byte parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Verify live npm package, provenance and GitHub Release asset
+        env:
+          EXPECTED_TAG: ${{ needs.pack.outputs.tag }}
+          EXPECTED_VERSION: ${{ needs.pack.outputs.version }}
+          EXPECTED_FILENAME: ${{ needs.pack.outputs.filename }}
+          EXPECTED_SIZE: ${{ needs.pack.outputs.size }}
+          EXPECTED_SHA256: ${{ needs.pack.outputs.sha256 }}
+          EXPECTED_INTEGRITY: ${{ needs.pack.outputs.integrity }}
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, os, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          tag = os.environ['EXPECTED_TAG']
+          version = os.environ['EXPECTED_VERSION']
+          filename = os.environ['EXPECTED_FILENAME']
+          expected_size = int(os.environ['EXPECTED_SIZE'])
+          expected_sha = os.environ['EXPECTED_SHA256']
+          expected_sri = os.environ['EXPECTED_INTEGRITY']
+
+          def get_bytes(url):
+              req = Request(url, headers={'Cache-Control': 'no-cache', 'Pragma': 'no-cache'})
+              with urlopen(req, timeout=30) as resp:
+                  if resp.status != 200 or not resp.url.startswith('https://'):
+                      raise RuntimeError(f'Unexpected response from {url}: {resp.status}')
+                  data = resp.read(16 * 1024 * 1024 + 1)
+              if len(data) > 16 * 1024 * 1024:
+                  raise RuntimeError('Response exceeds 16 MiB limit')
+              return data
+
+          doc = None
+          ver_meta = None
+          for attempt in range(1, 9):
+              raw = get_bytes(f'https://registry.npmjs.org/@lostgost%2fdsh-chat-mode?ts={int(time.time())}')
+              doc = json.loads(raw)
+              ver_meta = doc.get('versions', {}).get(version)
+              if ver_meta and doc.get('dist-tags', {}).get('latest') == version:
+                  break
+              if attempt == 8:
+                  raise SystemExit('Timed out waiting for npm registry metadata propagation')
+              time.sleep(attempt * 3)
+
+          dist = ver_meta['dist']
+          if dist.get('integrity') != expected_sri:
+              raise SystemExit(f"npm integrity mismatch: {dist.get('integrity')} != {expected_sri}")
+          attestations = dist.get('attestations') or {}
+          if not attestations.get('url'):
+              raise SystemExit('Missing npm OIDC provenance attestations URL')
+
+          npm_blob = get_bytes(dist['tarball'])
+          gh_url = f'https://github.com/{repo}/releases/download/{tag}/{filename}'
+          gh_blob = get_bytes(gh_url)
+
+          npm_sha = hashlib.sha256(npm_blob).hexdigest()
+          npm_sri = 'sha512-' + base64.b64encode(hashlib.sha512(npm_blob).digest()).decode()
+          if len(npm_blob) != expected_size or npm_sha != expected_sha or npm_sri != expected_sri:
+              raise SystemExit('Downloaded npm tarball does not match single-pack build digest')
+          if gh_blob != npm_blob:
+              raise SystemExit('Downloaded GitHub Release asset differs from npm tarball bytes')
+
+          summary = (
+              f'### Published and verified: @lostgost/dsh-chat-mode@{version}\n\n'
+              f'- npm `latest`: `{version}`\n'
+              f'- Archive: `{filename}` ({expected_size} bytes)\n'
+              f'- SHA-256: `{expected_sha}`\n'
+              f'- npm integrity: `{expected_sri}`\n'
+              f'- Provenance attestations: `{attestations["url"]}`\n'
+              f'- GitHub Release asset: `{gh_url}` (byte-identical to npm)\n'
+          )
+          print(summary)
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:
+              stream.write(summary)
+          PY

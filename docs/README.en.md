@@ -6,7 +6,7 @@ Start a chat with local memory in [DeepSeek Harness (DSH)](https://github.com/de
 
 ## Install and get started
 
-In DSH, enter `@lostgost/dsh-chat-mode` under **Plugins → Add plugin** (`插件 → 添加插件`) to install **0.4.0**, the first public release.
+In DSH, enter `@lostgost/dsh-chat-mode` under **Plugins → Add plugin** (`插件 → 添加插件`) to install and enable it. See the [changelog](CHANGELOG.en.md) for released versions.
 
 After installing, restart if prompted and start a new session with **对话模式（本地记忆）** (Chat with local memory). Open **记忆库** (memory library) from the main sidebar or the chat's right sidebar, then choose a model family. Manage storage, consolidation, and tool access under **Settings → Chat (Local Memory)**. The preset and some controls still use Chinese labels in the English interface. See the [user guide](DETAIL.en.md#dsh-requirements-and-test-coverage) for the DSH version range and test coverage.
 
@@ -29,4 +29,5 @@ The default tool set doesn't include a general-purpose shell, project file tools
 | [Agy Link (dsh-agy-link)](https://github.com/amlyczz/dsh-agy-link) | Only the `antigravity` route needs a compatible bridge and its MCP configuration. Direct model routes don't need it. |
 | [Grok Kit](https://github.com/MaRi23333/dsh-grok-kit) | Optional. Use enabled Grok tools to search, generate or edit images, or run video tasks. |
 | [Codex Subscription](https://github.com/WSL043/dsh-codex-subscription) | Optional. Generate images when it provides `codex_image_generate`. |
+| [Conversation Timezone (dsh-timezone-set)](https://github.com/lostgost888/dsh-timezone-set) | Optional. Read-only integration aligns memory calendar-day filters and displayed timestamps with the configured conversation time zone, falling back to the browser or local zone when unset or `auto`. |
 | [Mnemon (dsh-mnemon)](https://github.com/omdsh-dev/dsh-mnemon) | Can coexist; not required. This preset doesn't use its tools or automatically injected memory. Other presets follow their own settings. |

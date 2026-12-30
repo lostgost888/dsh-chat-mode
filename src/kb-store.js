@@ -27,6 +27,7 @@ import { BUILTIN_FAMILIES, familyLabelOf, sanitizeFamilyId } from './family.js'
 import { archiveError, findArchiveImpact, partitionArchiveAttachments, stripArchiveImageLabels } from './archive-management.js'
 import { readFamilyPersona } from './persona.js'
 import { familyPaths, fileIdentity } from './storage.js'
+import { parseStrictYmd, resolveSystemTimeZone, zonedCalendarDayIntervals } from './timezone.js'
 
 export const MAX_CARD_CONTENT_CHARS = 32_000
 const DATABASE_FORMAT = 1
@@ -216,59 +217,53 @@ function selectQueryTokens(query) {
   return [...multiChar.slice(0, half), ...multiChar.slice(-(MAX_UNIQUE_QUERY_TOKENS - half))]
 }
 
-function parseStrictLocalYmd(ymdStr, rawOriginal) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymdStr)
-  if (!m) return null
-  const year = Number(m[1])
-  const month = Number(m[2])
-  const day = Number(m[3])
-  const dt = new Date(year, month - 1, day, 0, 0, 0, 0)
-  if (
-    Number.isNaN(dt.getTime())
-    || dt.getFullYear() !== year
-    || dt.getMonth() !== month - 1
-    || dt.getDate() !== day
-  ) {
-    throw Object.assign(new Error(`非法日历日期 "${rawOriginal}"（不存在该公历日）`), { code: 'EBADOP' })
-  }
-  return { year, month, day, startLocal: dt }
-}
-
 /**
  * Convert user-facing local calendar boundaries (`YYYY-MM-DD` or ISO strings)
- * into a half-open UTC ISO range `[startUtc, endExclusiveUtc)`.
+ * into a half-open UTC ISO range `[startUtc, endExclusiveUtc)` in the target IANA time zone.
  * Strictly rejects invalid calendar dates (e.g. `2026-02-30` or garbage strings).
  */
-export function parseLocalDateRangeToUtc(dateFrom, dateTo) {
+export function parseLocalDateRangeToUtc(dateFrom, dateTo, options = {}) {
   const result = {}
   const fromRaw = typeof dateFrom === 'string' ? dateFrom.trim() : ''
   const toRaw = typeof dateTo === 'string' ? dateTo.trim() : ''
+  if (!fromRaw && !toRaw) return result
 
-  if (fromRaw) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(fromRaw)) {
-      const parsed = parseStrictLocalYmd(fromRaw, fromRaw)
-      result.startUtc = parsed.startLocal.toISOString()
-    } else {
-      const dt = new Date(fromRaw)
-      if (Number.isNaN(dt.getTime())) {
-        throw Object.assign(new Error(`无法解析起始日期参数: "${fromRaw}"`), { code: 'EBADOP' })
+  const timeZone = options?.timeZone ?? resolveSystemTimeZone()
+  const fromIsYmd = Boolean(fromRaw && /^\d{4}-\d{2}-\d{2}$/.test(fromRaw))
+  const toIsYmd = Boolean(toRaw && /^\d{4}-\d{2}-\d{2}$/.test(toRaw))
+
+  if (fromIsYmd || toIsYmd) {
+    const fromParsed = fromIsYmd ? parseStrictYmd(fromRaw, fromRaw) : null
+    const toParsed = toIsYmd ? parseStrictYmd(toRaw, toRaw) : null
+    const intervals = zonedCalendarDayIntervals(fromParsed, toParsed, timeZone)
+    if (intervals.length === 1) {
+      if (fromIsYmd && intervals[0].startUtc) result.startUtc = intervals[0].startUtc
+      if (toIsYmd && intervals[0].endExclusiveUtc) result.endExclusiveUtc = intervals[0].endExclusiveUtc
+    } else if (intervals.length > 1) {
+      result.utcIntervals = intervals
+      if (fromIsYmd && intervals[0].startUtc) result.startUtc = intervals[0].startUtc
+      if (toIsYmd && intervals[intervals.length - 1].endExclusiveUtc) {
+        result.endExclusiveUtc = intervals[intervals.length - 1].endExclusiveUtc
       }
-      result.startUtc = dt.toISOString()
     }
   }
 
-  if (toRaw) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(toRaw)) {
-      const parsed = parseStrictLocalYmd(toRaw, toRaw)
-      const nextDay = new Date(parsed.year, parsed.month - 1, parsed.day + 1, 0, 0, 0, 0)
-      result.endExclusiveUtc = nextDay.toISOString()
-    } else {
-      const dt = new Date(toRaw)
-      if (Number.isNaN(dt.getTime())) {
-        throw Object.assign(new Error(`无法解析截止日期参数: "${toRaw}"`), { code: 'EBADOP' })
-      }
-      result.endInclusiveUtc = dt.toISOString()
+  if (fromRaw && !fromIsYmd) {
+    const dt = new Date(fromRaw)
+    if (Number.isNaN(dt.getTime())) {
+      throw Object.assign(new Error(`无法解析起始日期参数: "${fromRaw}"`), { code: 'EBADOP' })
     }
+    const iso = dt.toISOString()
+    if (result.utcIntervals) result.explicitStartUtc = iso
+    result.startUtc = iso
+  }
+
+  if (toRaw && !toIsYmd) {
+    const dt = new Date(toRaw)
+    if (Number.isNaN(dt.getTime())) {
+      throw Object.assign(new Error(`无法解析截止日期参数: "${toRaw}"`), { code: 'EBADOP' })
+    }
+    result.endInclusiveUtc = dt.toISOString()
   }
 
   return result
@@ -276,10 +271,40 @@ export function parseLocalDateRangeToUtc(dateFrom, dateTo) {
 
 function matchesUtcRange(isoTimestamp, range) {
   if (!isoTimestamp) return false
+  if (Array.isArray(range.utcIntervals) && range.utcIntervals.length > 0) {
+    const hit = range.utcIntervals.some(seg => (
+      (!seg.startUtc || isoTimestamp >= seg.startUtc)
+      && (!seg.endExclusiveUtc || isoTimestamp < seg.endExclusiveUtc)
+    ))
+    if (!hit) return false
+    if (range.explicitStartUtc && isoTimestamp < range.explicitStartUtc) return false
+    if (range.endInclusiveUtc && isoTimestamp > range.endInclusiveUtc) return false
+    return true
+  }
   if (range.startUtc && isoTimestamp < range.startUtc) return false
   if (range.endExclusiveUtc && !(isoTimestamp < range.endExclusiveUtc)) return false
   if (range.endInclusiveUtc && isoTimestamp > range.endInclusiveUtc) return false
   return true
+}
+
+export function appendUtcRangeSql(range, column, clauses, params) {
+  if (!range) return
+  if (Array.isArray(range.utcIntervals) && range.utcIntervals.length > 0) {
+    const orParts = []
+    for (const seg of range.utcIntervals) {
+      const sub = []
+      if (seg.startUtc) { sub.push(`${column} >= ?`); params.push(seg.startUtc) }
+      if (seg.endExclusiveUtc) { sub.push(`${column} < ?`); params.push(seg.endExclusiveUtc) }
+      if (sub.length > 0) orParts.push(`(${sub.join(' AND ')})`)
+    }
+    if (orParts.length > 0) clauses.push(`(${orParts.join(' OR ')})`)
+    if (range.explicitStartUtc) { clauses.push(`${column} >= ?`); params.push(range.explicitStartUtc) }
+    if (range.endInclusiveUtc) { clauses.push(`${column} <= ?`); params.push(range.endInclusiveUtc) }
+    return
+  }
+  if (range.startUtc) { clauses.push(`${column} >= ?`); params.push(range.startUtc) }
+  if (range.endExclusiveUtc) { clauses.push(`${column} < ?`); params.push(range.endExclusiveUtc) }
+  if (range.endInclusiveUtc) { clauses.push(`${column} <= ?`); params.push(range.endInclusiveUtc) }
 }
 
 /**
@@ -982,9 +1007,9 @@ export class ChatKnowledgeBaseManager {
   }
 
   listArchive(family, options = {}) {
-    const { query, sessionId, dateFrom, dateTo, before, limit } = options
+    const { query, sessionId, dateFrom, dateTo, before, limit, timeZone } = options
     if (before != null && !isPositiveSafeInt(before)) throw archiveError('EBADOP', 'before 必须是正整数游标')
-    const range = parseLocalDateRangeToUtc(dateFrom, dateTo)
+    const range = parseLocalDateRangeToUtc(dateFrom, dateTo, { timeZone })
     const terms = String(query ?? '').trim().split(/\s+/u).filter(Boolean)
     if (terms.length > 32 || terms.some(term => term.length > 1024)) throw archiveError('EBADOP', '检索词过长或过多')
     const handle = this.openExistingFamily(family)
@@ -995,9 +1020,7 @@ export class ChatKnowledgeBaseManager {
     const add = (clause, value) => { clauses.push(clause); params.push(value) }
     if (before != null) add('id < ?', before)
     if (typeof sessionId === 'string' && sessionId.trim()) add('session_id = ?', sessionId.trim())
-    if (range.startUtc) add('created_at >= ?', range.startUtc)
-    if (range.endExclusiveUtc) add('created_at < ?', range.endExclusiveUtc)
-    if (range.endInclusiveUtc) add('created_at <= ?', range.endInclusiveUtc)
+    appendUtcRangeSql(range, 'created_at', clauses, params)
     for (const term of terms) {
       add("instr(lower(user_text || char(10) || assistant_text || char(10) || session_title || char(10) || attachments_json), lower(?)) > 0", term)
     }
@@ -2480,8 +2503,8 @@ export class ChatKnowledgeBaseManager {
     const limit = Math.min(20, Math.max(1, Math.round(Number(options.limit) || 6)))
 
     // Always validate calendar arguments up front even before checking if family DB exists!
-    const utcRange = parseLocalDateRangeToUtc(options.dateFrom, options.dateTo)
-    const hasDateFilter = Boolean(utcRange.startUtc || utcRange.endExclusiveUtc || utcRange.endInclusiveUtc)
+    const utcRange = parseLocalDateRangeToUtc(options.dateFrom, options.dateTo, { timeZone: options.timeZone })
+    const hasDateFilter = Boolean(utcRange.startUtc || utcRange.endExclusiveUtc || utcRange.endInclusiveUtc || utcRange.utcIntervals?.length)
 
     const handle = this.openExistingFamily(family)
     if (!handle) return { family: sanitizeFamilyId(family), cards: [], turns: [] }
@@ -2557,18 +2580,7 @@ export class ChatKnowledgeBaseManager {
     if (scope === 'all' || scope === 'turns') {
       const dateClauses = []
       const dateParams = []
-      if (utcRange.startUtc) {
-        dateClauses.push('t.created_at >= ?')
-        dateParams.push(utcRange.startUtc)
-      }
-      if (utcRange.endExclusiveUtc) {
-        dateClauses.push('t.created_at < ?')
-        dateParams.push(utcRange.endExclusiveUtc)
-      }
-      if (utcRange.endInclusiveUtc) {
-        dateClauses.push('t.created_at <= ?')
-        dateParams.push(utcRange.endInclusiveUtc)
-      }
+      appendUtcRangeSql(utcRange, 't.created_at', dateClauses, dateParams)
 
       if (!query) {
         const whereSql = dateClauses.length > 0 ? `WHERE ${dateClauses.join(' AND ')}` : ''

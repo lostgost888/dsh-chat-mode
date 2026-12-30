@@ -2,6 +2,11 @@
 
 [简体中文](../CHANGELOG.md) · [Project home](README.en.md)
 
+## 0.4.1 · 2026-12-30
+
+- **Cross-timezone calendar alignment:** Plain calendar-date filters (cards, conversation turns, and archived images), background consolidation timestamps, and the memory library manager now interpret calendar-day boundaries and format timestamps in the active conversation time zone, displaying the active zone explicitly. Optionally reads `@lostgost/dsh-timezone-set` when installed; falls back to the session's reported browser time zone or the local machine zone when unset or `auto`. Handles 23/25-hour DST transitions and non-whole-hour offsets without migrating existing UTC SQLite records.
+- **Execution-host wrapper compatibility:** Declares `host: 'independent'` on `chat_kb_search` and `chat_kb_note`, and accepts legitimate local execution-host wrappers for `chat_workspace_save` by verifying step declarations, visible entries, and underlying scope registrations together. Same-name replacements, forged `origin` chains, revoked permissions, and non-local execution-host writes remain blocked with clear non-retry diagnostics.
+
 ## 0.4.0 · 2026-12-29 (first public release)
 
 - Adds the separate **Chat (Local Memory)** (`对话模式（本地记忆）`) preset without changing DSH's default preset or built-in Chat.

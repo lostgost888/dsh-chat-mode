@@ -163,14 +163,45 @@ window.__ModuleLoader__.load({
       return { libraryId, layoutId, revision: storage.revision, key: JSON.stringify([libraryId, layoutId, storage.revision]) }
     }
 
+    var CLIENT_IANA_RE = /^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+$/
+    function normalizeClientZone(candidate) {
+      if (typeof candidate !== 'string') return ''
+      var trimmed = candidate.trim()
+      if (!trimmed || trimmed.toLowerCase() === 'auto') return ''
+      if (trimmed !== 'UTC' && !CLIENT_IANA_RE.test(trimmed)) return ''
+      try {
+        var resolved = typeof Intl !== 'undefined' && Intl.DateTimeFormat
+          ? new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions().timeZone
+          : trimmed
+        return (resolved === 'UTC' || CLIENT_IANA_RE.test(resolved)) ? resolved : ''
+      } catch (_e) {
+        return ''
+      }
+    }
+
+    function detectBrowserTimeZone() {
+      try {
+        var tz = typeof Intl !== 'undefined' && Intl.DateTimeFormat ? new Intl.DateTimeFormat('en-US').resolvedOptions().timeZone : ''
+        return normalizeClientZone(tz)
+      } catch (_e) {
+        return ''
+      }
+    }
+
     function callApi(body, scope) {
       if (body.op !== 'state' && body.op !== 'model_catalog') {
         if (!scope) return Promise.reject(new Error('请先读取存储状态。'))
         body = Object.assign({}, body, { libraryId: scope.libraryId, storageRevision: scope.revision })
       }
+      var browserTz = detectBrowserTimeZone()
       return fetch(ENDPOINT, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json', ...(body.op === 'archive_edit' ? { 'x-dcm-operation': 'archive_edit' } : {}) },
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          ...(browserTz ? { 'x-dcm-client-timezone': browserTz } : {}),
+          ...(body.op === 'archive_edit' ? { 'x-dcm-operation': 'archive_edit' } : {}),
+        },
         credentials: 'same-origin',
         body: JSON.stringify(body),
       }).then(function (res) {
@@ -448,7 +479,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DeskTurn({ family, turn, view, state, generation }) {
+    function DeskTurn({ family, turn, view, state, generation, timeZone }) {
       var scope = state.scope
       var key = family + ':turn:' + turn.id
       var draft = state.drafts[key]
@@ -490,7 +521,7 @@ window.__ModuleLoader__.load({
           h('h3', { className: 'dcm-title' }, (turn.sessionTitle || turn.sessionId || '未命名会话') + ' · 第 ' + (turn.turnNumber ?? turn.id) + ' 轮'),
           turn.edited && h('span', { className: 'dcm-badge' }, '已人工修订'),
         ),
-        h('p', { className: 'dcm-sub' }, [formatLocalTime(turn.createdAt), '归档 #' + turn.id, '版本 ' + turn.contentVersion].filter(Boolean).join(' · ')),
+        h('p', { className: 'dcm-sub' }, [formatLocalTime(turn.createdAt, timeZone), '归档 #' + turn.id, '版本 ' + turn.contentVersion].filter(Boolean).join(' · ')),
         turn.sessionTitle && turn.sessionId && h('p', { className: 'dcm-sub' }, '会话 ID：', h('code', null, turn.sessionId)),
         turn.sessionId && deskButton('筛选此会话', function () {
           var filter = Object.assign({}, view.filters, { sessionId: turn.sessionId })
@@ -653,7 +684,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DeskFilters({ scope, family, tab, view, busy }) {
+    function DeskFilters({ scope, family, tab, view, busy, timeZone }) {
       var [error, setError] = React.useState('')
       var input = view.input
       function field(label, key, type, placeholder) {
@@ -681,6 +712,7 @@ window.__ModuleLoader__.load({
           view.filters.query && h('span', { className: 'dcm-badge' }, '关键词：' + view.filters.query),
           view.filters.sessionId && h('span', { className: 'dcm-badge' }, '已按会话筛选'),
           (view.filters.dateFrom || view.filters.dateTo) && h('span', { className: 'dcm-badge' }, (view.filters.dateFrom || '不限') + ' 至 ' + (view.filters.dateTo || '不限')),
+          timeZone && h('span', { className: 'dcm-badge' }, '时区：' + timeZone),
         ),
         error && deskStatus(error, true),
       )
@@ -742,12 +774,16 @@ window.__ModuleLoader__.load({
         if (id !== selected) focusTarget.current = id == null ? 'list' : 'detail'
         updateDeskView(scope, family, tab, { selected: id })
       }
+      var activeTz = normalizeClientZone(list.data && list.data.effectiveTimeZone)
+        || normalizeClientZone(detail.data && detail.data.effectiveTimeZone)
+        || normalizeClientZone(summary.data && summary.data.effectiveTimeZone)
+        || detectBrowserTimeZone()
       var result = function (row) {
         if (tab === 'archive') {
           var images = turnImages(row)
           return deskListButton({ id: row.id, selected: selected === row.id,
             title: (row.sessionTitle || row.sessionId || '未命名会话') + ' · 第 ' + (row.turnNumber ?? row.id) + ' 轮',
-            meta: [formatLocalTime(row.createdAt), row.edited ? '已人工修订' : '', images.length ? images.length + ' 张图' : ''].filter(Boolean).join(' · '),
+            meta: [formatLocalTime(row.createdAt, activeTz), row.edited ? '已人工修订' : '', images.length ? images.length + ' 张图' : ''].filter(Boolean).join(' · '),
             preview: (row.userPreview || row.userText || row.assistantPreview || row.assistantText || '').slice(0, 180), onClick: function () { pick(row.id) } })
         }
         if (tab === 'cards') {
@@ -764,7 +800,7 @@ window.__ModuleLoader__.load({
       var unavailableDraft = detail.error && state.drafts[draftKey]
       var detailContent = selected == null ? h('div', { className: 'dcm-desk-empty' }, deskStatus('从列表选择一条记录查看详情。'))
         : tab === 'images' ? h('article', { className: 'dcm-desk-stack' }, h('h3', { className: 'dcm-title' }, selected.name || '原图'),
-          h('p', { className: 'dcm-sub' }, [imageOrigin(selected.origin), selected.sessionTitle || selected.sessionId, formatLocalTime(selected.createdAt)].filter(Boolean).join(' · ')),
+          h('p', { className: 'dcm-sub' }, [imageOrigin(selected.origin), selected.sessionTitle || selected.sessionId, formatLocalTime(selected.createdAt, activeTz)].filter(Boolean).join(' · ')),
           h(DeskImage, { key: selected.id, family, turnId: selected.turnId, imageId: selected.imageId, name: selected.name, scope, generation }),
           deskButton('查看来源轮次', function () { deskJump(scope, family, 'archive', selected.turnId) }))
         : !detail.data ? h(React.Fragment, null, deskReadStatus(detail, '读取详情'), unavailableDraft &&
@@ -774,18 +810,18 @@ window.__ModuleLoader__.load({
               return h('div', { key: field }, deskTextField(label, value, null, false, field !== 'title'))
             }),
             deskButton('放弃草稿', function () { setDeskDraft(scope, draftKey, null) })))
-          : tab === 'archive' && detail.data.turn ? h(DeskTurn, { key: family + ':' + selected, family, turn: detail.data.turn, view, state, generation })
+          : tab === 'archive' && detail.data.turn ? h(DeskTurn, { key: family + ':' + selected, family, turn: detail.data.turn, view, state, generation, timeZone: activeTz })
             : tab === 'cards' && detail.data.card ? h(DeskCard, { key: family + ':' + selected, family, card: detail.data.card, state })
               : deskStatus('找不到这条记录。它可能已从记忆库移除。', true)
       var read = tab === 'cards' ? summary : list
       return h('div', { className: 'dcm-desk-workspace', 'data-detail': selected != null, 'data-layout': layout },
         h('section', { className: 'dcm-desk-list', 'aria-label': resultLabel, ref: listRegion, tabIndex: -1 },
-          h(DeskFilters, { key: family + ':' + tab, scope, family, tab, view, busy }),
+          h(DeskFilters, { key: family + ':' + tab, scope, family, tab, view, busy, timeZone: activeTz }),
           !read.data ? deskReadStatus(read, '读取' + resultLabel) : h(React.Fragment, null,
             rows.length ? h('div', { className: tab === 'images' ? 'dcm-desk-gallery' : 'dcm-desk-stack' }, rows.map(result))
               : deskStatus(view.before != null ? '这一页没有记录，请返回上一页。' : '没有匹配的记录。可清除筛选或切换家族。'),
             h(DeskPagination, Object.assign({ next }, pagination))),
-          tab === 'cards' && summary.data && h(DeskCardHistory, { family, state, history: summary.data.deletedHistory || [] }),
+          tab === 'cards' && summary.data && h(DeskCardHistory, { family, state, history: summary.data.deletedHistory || [], timeZone: activeTz }),
         ),
         h('section', { className: 'dcm-desk-detail', 'aria-label': '当前记录详情', ref: detailRegion, tabIndex: -1 },
           selected != null && deskButton('← 返回列表', function () { pick(null) }, { className: 'dcm-desk-back' }),
@@ -794,7 +830,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function DeskCardHistory({ family, state, history }) {
+    function DeskCardHistory({ family, state, history, timeZone }) {
       var scope = state.scope
       var busy = Boolean(state.busy[family])
       return h('details', { className: 'dcm-desk-overview' },
@@ -816,7 +852,7 @@ window.__ModuleLoader__.load({
             }
             return h('div', { className: 'dcm-wiki-item', key: row.historyId },
               h('strong', null, row.title || row.slug),
-              h('span', { className: 'dcm-sub' }, formatLocalTime(row.archivedAt)),
+              h('span', { className: 'dcm-sub' }, formatLocalTime(row.archivedAt, timeZone)),
               row.summary && h('p', { className: 'dcm-desk-snippet dcm-sub' }, row.summary),
               h('div', { className: 'dcm-btn-group' }, deskButton('恢复后编辑', restore, { disabled: busy }),
                 h(DeskConfirm, { label: '永久移除此副本', identity: family + ':' + row.historyId, disabled: busy,
@@ -1016,12 +1052,32 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function formatLocalTime(isoStr) {
+    function formatLocalTime(isoStr, timeZone) {
       var raw = String(isoStr || '').trim()
       if (!raw) return ''
       var d = new Date(raw)
       if (isNaN(d.getTime())) return raw.slice(0, 16).replace('T', ' ')
       var pad = function (n) { return String(n).padStart(2, '0') }
+      var tz = normalizeClientZone(timeZone) || detectBrowserTimeZone()
+      if (tz && typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+        try {
+          var parts = new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+          }).formatToParts(d)
+          var map = {}
+          parts.forEach(function (p) { map[p.type] = p.value })
+          if (map.year && map.month && map.day && map.hour != null && map.minute != null) {
+            var hr = pad(Number(map.hour) % 24)
+            return String(map.year).padStart(4, '0') + '-' + pad(Number(map.month)) + '-' + pad(Number(map.day)) + ' ' + hr + ':' + pad(Number(map.minute))
+          }
+        } catch (_e) {}
+      }
       return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
     }
 
@@ -2217,6 +2273,7 @@ window.__ModuleLoader__.load({
       )
 
       var familySummaries = snapshot.families || []
+      var panelTz = normalizeClientZone(snapshot.effectiveTimeZone) || detectBrowserTimeZone()
       var runtimeStatus = snapshot.runtimeStatus || { healthy: true, activeChatSessions: 0, mountErrors: [] }
       var addableTools = (snapshot.environment?.blockedOtherTools || []).filter(function (tool) { return tool.name !== WORKSPACE_SAVE_TOOL })
 
@@ -2265,6 +2322,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dcm-head' },
             h('h3', { className: 'dcm-title' }, '按模型家族隔离的专属记忆与知识库'),
             h('div', { className: 'dcm-btn-group' },
+              panelTz ? h('span', { className: 'dcm-badge' }, '时区：' + panelTz) : null,
               hasAnyUnsaved
                 ? h('button', { type: 'button', className: 'dcm-btn', onClick: function () { reload(true) } }, '放弃未存草稿')
                 : null,
@@ -2280,6 +2338,7 @@ window.__ModuleLoader__.load({
               var isOpen = expandedFamily === fam.family
               var isBusy = fam.consolidating || consolidatingFam === fam.family
               var famDetail = detailsByFamily[fam.family] || null
+              var famTz = normalizeClientZone(famDetail && famDetail.effectiveTimeZone) || panelTz
               var isDetailLoading = Boolean(detailLoadingByFamily[fam.family])
               var detailErr = detailErrByFamily[fam.family] || ''
               var backoff = fam.backoff
@@ -2294,7 +2353,7 @@ window.__ModuleLoader__.load({
                       h('span', null, '待整理: ' + fam.unconsolidatedTurns + ' 轮'),
                       h('span', null, '知识卡片: ' + fam.cardCount + ' 张'),
                       fam.lastConsolidatedAt
-                        ? h('span', null, '上次整理: ' + formatLocalTime(fam.lastConsolidatedAt))
+                        ? h('span', null, '上次整理: ' + formatLocalTime(fam.lastConsolidatedAt, famTz))
                         : null
                     ),
                     (backoff && backoff.paused)
@@ -2306,7 +2365,7 @@ window.__ModuleLoader__.load({
                         )
                       : (backoff && backoff.nextAllowedAt)
                         ? h('span', { className: 'dcm-msg-err' },
-                            '后台退避重试中（第 ' + backoff.failures + ' 次异常，下次自动重试：' + formatLocalTime(backoff.nextAllowedAt) + '）' +
+                            '后台退避重试中（第 ' + backoff.failures + ' 次异常，下次自动重试：' + formatLocalTime(backoff.nextAllowedAt, famTz) + '）' +
                             (fam.lastError || backoff.lastError ? ('：' + (fam.lastError || backoff.lastError)) : '')
                           )
                         : fam.lastError
@@ -2387,7 +2446,7 @@ window.__ModuleLoader__.load({
                                               }, '删除卡片')
                                         ),
                                         h('span', { className: 'dcm-sub' },
-                                          '更新于 ' + formatLocalTime(card.updatedAt) +
+                                          '更新于 ' + formatLocalTime(card.updatedAt, famTz) +
                                           (card.continuedFromSlug
                                             ? (' · 承接主卡 [' + card.continuedFromSlug + ']' +
                                               (card.continuedFromUid ? (' #' + card.continuedFromUid) : '') +
@@ -2408,7 +2467,7 @@ window.__ModuleLoader__.load({
                                             h('div', { className: 'dcm-fam-top' },
                                               h('span', { className: 'dcm-sub' },
                                                 '[' + hist.slug + '] (#' + hist.cardUid + ' · v' + hist.revision + ') ' + hist.title +
-                                                ' · 删除于 ' + formatLocalTime(hist.archivedAt)
+                                                ' · 删除于 ' + formatLocalTime(hist.archivedAt, famTz)
                                               ),
                                               h('button', {
                                                 type: 'button',
@@ -2432,7 +2491,7 @@ window.__ModuleLoader__.load({
                                         famDetail.recentTurns.map(function (t) {
                                           return h('div', { key: t.id, className: 'dcm-wiki-item' },
                                             h('span', { className: 'dcm-sub' },
-                                              '#' + t.id + ' · ' + formatLocalTime(t.createdAt) +
+                                              '#' + t.id + ' · ' + formatLocalTime(t.createdAt, famTz) +
                                               (t.model ? (' · ' + t.model) : '') +
                                               (t.endReason && t.endReason !== 'complete' ? (' · [' + t.endReason + ']') : '') +
                                               (t.consolidated ? ' · [已归纳]' : ' · [待整理]')

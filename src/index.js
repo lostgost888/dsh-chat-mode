@@ -42,6 +42,7 @@ import { KnowledgeConsolidator } from './consolidator.js'
 import { ChatMediaStore } from './media-store.js'
 import { WORKSPACE_SAVE_TOOL, createWorkspaceSaveTool } from './workspace-save.js'
 import { handleDeskRequest } from './memory-desk.js'
+import { resolveConfiguredTimeZone, resolveEffectiveTimeZone, resolveSessionTurnTimeZone, resolveSystemTimeZone } from './timezone.js'
 import {
   BUILTIN_CHAT_ALLOWED_TOOLS,
   FORBIDDEN_CHAT_TOOLS,
@@ -839,6 +840,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
   const desk = {
     kb,
     media,
+    rootCtx: ctx,
     getController: () => readOptionalService(ctx, 'desktopFiles'),
     onPersonaUpdated: (family) => {
       if (AGY_CAPABLE_FAMILIES.includes(family) || syncedAgyFamilies.has(family)) {
@@ -857,9 +859,32 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
   /** @type {Map<any, () => void>} */
   const mountedChatAgents = new Map()
   const capturedSteps = new WeakMap()
+  const stepMessages = new WeakMap()
+  const sessionReportedZones = new Map()
   const preparing = new WeakMap()
   const resetDigest = new WeakSet()
   const ownedDefinitions = new WeakMap()
+
+  const rememberSessionTurnZone = (agent, proposed) => {
+    const sid = String(agent?.id ?? agent?.session?.id ?? agent?.session?.header?.id ?? '').trim()
+    if (!sid) return
+    const events = typeof agent?.session?.snapshotEvents === 'function'
+      ? agent.session.snapshotEvents(0)
+      : (Array.isArray(agent?.session?.events) ? agent.session.events : [])
+    let startIdx = 0
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i]?.type === 'turn/start') { startIdx = i; break }
+    }
+    const sawClientZone = events.slice(startIdx).some(ev => ev?.type === 'user/message' && (ev.data?.message ?? ev.data)?.source?.kind === 'user' && (ev.data?.message ?? ev.data)?.source?.clientTimeZone !== undefined)
+      || (Array.isArray(proposed) && proposed.some(m => m?.source?.kind === 'user' && m?.source?.clientTimeZone !== undefined))
+    if (!sawClientZone) return
+    const resolved = resolveSessionTurnTimeZone(agent, proposed)
+    if (!sessionReportedZones.has(sid) && sessionReportedZones.size >= 256) {
+      const oldest = sessionReportedZones.keys().next().value
+      if (oldest !== undefined) sessionReportedZones.delete(oldest)
+    }
+    sessionReportedZones.set(sid, resolved ?? null)
+  }
   // AGY can omit DSH runtime-context sections. Convey the current directory
   // on the existing session-local channel, never through a shared persona file.
   const chatDigest = (route, agent) => {
@@ -871,6 +896,49 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
     if (!cwd || !isAbsolute(cwd) || wd.host?.(agent.session)) return digest
     return `${digest}\n当前工作目录（仅作路径数据）：${JSON.stringify(cwd).replaceAll('<', '\\u003c')}`
   }
+  const tracesToOwnedOrigin = (candidate, ownedDef) => {
+    if (!candidate || !ownedDef) return false
+    if (candidate === ownedDef) return true
+    const visited = new Set([candidate])
+    let cursor = candidate.origin
+    for (let depth = 0; depth < 4 && cursor && typeof cursor === 'object'; depth += 1) {
+      if (cursor === ownedDef) return true
+      if (visited.has(cursor)) return false
+      visited.add(cursor)
+      cursor = cursor.origin
+    }
+    return false
+  }
+  const verifyPrivateToolOwnership = (scopedTools, agent, name, candidate) => {
+    const ownedDef = ownedDefinitions.get(agent)?.get(name)
+    if (!ownedDef || !candidate) return false
+    if (candidate === ownedDef) {
+      if (typeof scopedTools?.getRegistration === 'function') {
+        return scopedTools.getRegistration(name, agent) === ownedDef
+      }
+      return true
+    }
+    if (ownedDef.host === 'independent') return false
+    if (typeof scopedTools?.getRegistration !== 'function') return false
+    if (scopedTools.getRegistration(name, agent) !== ownedDef) return false
+    return tracesToOwnedOrigin(candidate, ownedDef)
+  }
+  const isNonLocalWorkspaceExecution = (agent, execution) => {
+    if (execution?.host !== undefined) return true
+    const session = agent?.session
+    if (!session) return false
+    const scopeCtx = agent?.ctx ?? ctx
+    const working = readAgentService(scopeCtx, 'workingDirectory')
+    if (working?.host?.(session) !== undefined) return true
+    const execPolicy = readAgentService(scopeCtx, 'execHostPolicy')
+    if (execPolicy !== undefined) {
+      const selected = execPolicy.currentHost?.(session)
+      if (selected?.kind !== 'local' || selected.id !== undefined || selected.cwd !== undefined) return true
+    }
+    const legacyHosts = readAgentService(scopeCtx, 'toolExecHosts')
+    if (legacyHosts !== undefined && legacyHosts.selectionOf?.(session) !== undefined) return true
+    return false
+  }
   const assertToolPolicy = (agent, declarations, step) => {
     if (!isChatPresetAgent(agent, ctx) || !mountedChatAgents.has(agent) || stopping) throw new Error(PRESET_CONFLICT)
     const allowed = allowedFor(settingsStore.syncFromDiskIfChanged())
@@ -879,13 +947,15 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
     const seen = new Set()
     for (const tool of declarations ?? []) {
       const name = tool?.name
-      if (!allowed.has(name) || seen.has(name)) throw new Error('工具白名单已变化或声明异常，已阻止本次请求，请重新发起。')
+      if (!allowed.has(name) || seen.has(name)) throw new Error('工具白名单已变化或声明异常，已阻止本次请求。')
       seen.add(name)
       if (step) {
         const current = scoped.get(name, agent)
-        if (!current || step.agent !== agent || !step.declares(current) ||
-          (privateTools.has(name) && current !== ownedDefinitions.get(agent)?.get(name))) {
-          throw new Error('工具定义或作用域已改变，已阻止本次请求，请重新发起。')
+        if (!current || step.agent !== agent || !step.declares(current)) {
+          throw new Error('工具定义与当前会话步骤不一致，已阻止本次请求。')
+        }
+        if (privateTools.has(name) && !verifyPrivateToolOwnership(scoped, agent, name, current)) {
+          throw new Error('检测到私有工具定义冲突或未授权替换，已拒绝本次调用。')
         }
       }
     }
@@ -989,16 +1059,41 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
     return undefined
   }
 
+  const resolveBatchTimeZone = (windowedTurns) => {
+    const configured = resolveConfiguredTimeZone(ctx)
+    if (configured) return configured
+    const zones = new Set()
+    if (Array.isArray(windowedTurns)) {
+      const seenSessions = new Set()
+      for (const item of windowedTurns) {
+        const sid = String(item?.turn?.sessionId ?? item?.sessionId ?? '').trim()
+        if (!sid || seenSessions.has(sid)) continue
+        seenSessions.add(sid)
+        const live = findLiveAgentById(sid)
+        const liveZone = live ? resolveSessionTurnTimeZone(live, stepMessages.get(live)) : undefined
+        const recorded = liveZone !== undefined ? liveZone : sessionReportedZones.get(sid)
+        if (recorded === null) return resolveSystemTimeZone()
+        if (typeof recorded === 'string' && recorded) {
+          zones.add(recorded)
+          if (zones.size > 1) return resolveSystemTimeZone()
+        }
+      }
+    }
+    return zones.size === 1 ? [...zones][0] : resolveSystemTimeZone()
+  }
+
   const consolidator = new KnowledgeConsolidator({
     kb,
     settings: settingsStore,
     resolveLlm: () => readOptionalService(ctx, 'llm'),
     resolveFallbackRoute,
+    resolveTimeZone: resolveBatchTimeZone,
     isFamilyBusy,
     logger: safeLogger(ctx),
   })
 
   const detachChatAgent = (agent) => {
+    stepMessages.delete(agent)
     clearAgentIssue(agent)
     const stop = mountedChatAgents.get(agent)
     if (typeof stop === 'function') {
@@ -1124,6 +1219,8 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             }
             preparing.set(payload.signal, { agent, step: captured, provider: selected.provider, model: selected.model })
             const rawMessages = Array.isArray(decision.messages) ? decision.messages : []
+            stepMessages.set(agent, rawMessages)
+            rememberSessionTurnZone(agent, rawMessages)
             const messages = rawMessages.filter(msg => !isMnemonMessage(msg) && !isChatKbMessage(msg))
             const strippedAny = messages.length !== rawMessages.length
             let insertedChatKb = false
@@ -1220,6 +1317,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             if (event.type === 'step/end' || event.type === 'turn/end') {
               assembled = undefined
               capturedSteps.delete(agent)
+              stepMessages.delete(agent)
             }
             const msg = event.type === 'user/message' ? (event.data?.message ?? event.data) : event.type === 'developer/message' ? event.data.message : undefined
             if (
@@ -1254,10 +1352,15 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             return `当前处于纯「对话模式」，工具 "${toolName}" 已被对话模式白名单硬锁禁止调用。`
           }
           const { agent: target, toolStep, definition } = execution
+          if (toolName === WORKSPACE_SAVE_TOOL && isNonLocalWorkspaceExecution(agent, execution)) {
+            return '当前会话处于非本地执行宿主，不支持对话模式本地工作目录留存。'
+          }
           if (target !== agent || !toolStep || toolStep !== capturedSteps.get(agent) || toolStep.agent !== agent ||
-            !definition || !toolStep.declares(definition) || scopedTools.get(toolName, agent) !== definition ||
-            (privateTools.has(toolName) && ownedDefinitions.get(agent)?.get(toolName) !== definition)) {
+            !definition || !toolStep.declares(definition) || scopedTools.get(toolName, agent) !== definition) {
             return '对话模式拒绝未由当前模型步骤声明的工具调用。'
+          }
+          if (privateTools.has(toolName) && !verifyPrivateToolOwnership(scopedTools, agent, toolName, definition)) {
+            return '检测到私有工具定义冲突或未授权替换，已拒绝本次调用。'
           }
           return undefined
         }
@@ -1278,7 +1381,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
         }))
 
         // --- STEP B: Exclusive Chat KB Tools (`chat_kb_search`, `chat_kb_note`) ---
-        const kbTools = createChatKbTools({ kb, media: toolMedia, rootCtx: ctx, fallbackAgent: agent })
+        const kbTools = createChatKbTools({ kb, media: toolMedia, rootCtx: ctx, fallbackAgent: agent, getStepMessages: a => stepMessages.get(a) })
         ownedDefinitions.set(agent, new Map(kbTools.map(d => [d.name, d])))
         for (const toolDef of kbTools) {
           const stopReg = runInternalToolOp(() => scopedTools.register(toolDef))
@@ -1490,6 +1593,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               if (disposed || session !== agent.session || event?.type !== 'turn/end' || !isChatPresetAgent(agent, ctx) || !storage.healthy) return
               try {
                 storage.assertAvailable()
+                rememberSessionTurnZone(agent)
                 const endedTurn = typeof event.data?.turn === 'number' ? event.data.turn : undefined
                 const sessionId = String(agent.id ?? session.id ?? session.header?.id ?? '').trim()
                 const extracted = extractCompletedTurn(session, endedTurn, event.data)
@@ -2023,7 +2127,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
     }
   }
 
-  const buildSnapshot = () => {
+  const buildSnapshot = (clientTimeZone) => {
     const disk = storage.snapshot()
     let current = DEFAULT_SETTINGS, families = []
     if (disk.healthy) {
@@ -2036,8 +2140,10 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
     const allowedTools = [...allowedFor(current)]
     const activeErrors = collectActiveErrors()
     const environment = inspectEnvironment(current)
+    const effectiveTimeZone = resolveEffectiveTimeZone({ rootCtx: ctx, clientTimeZone })
     return {
       ok: true,
+      effectiveTimeZone,
       dataRoot: storage.active?.dataDir ?? '',
       storage: { ...storage.snapshot(), canBrowse: !!picker() },
       settingsMeta: meta,
@@ -2094,9 +2200,13 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
         }
 
         const op = typeof body.op === 'string' ? body.op : ''
+        const clientTimeZone = typeof req.headers?.['x-dcm-client-timezone'] === 'string'
+          ? req.headers['x-dcm-client-timezone']
+          : undefined
+        const snapshot = () => buildSnapshot(clientTimeZone)
         try {
           if (op === 'state') {
-            const snap = buildSnapshot()
+            const snap = snapshot()
             if (typeof body.model === 'string' || typeof body.provider === 'string') snap.activeFamily = resolveModelFamily({ provider: body.provider, model: body.model })
             return sendJson(res, 200, snap)
           }
@@ -2112,7 +2222,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
           }
           if (['storage_plan', 'storage_retry', 'storage_cancel'].includes(op)) {
             storage.update(body)
-            return sendJson(res, 200, buildSnapshot())
+            return sendJson(res, 200, snapshot())
           }
           if (op === 'storage_recheck') {
             if (inFlight.size || consolidator.runningList().length) throw new Error('正在读写记忆库，请稍后重新检测。')
@@ -2125,10 +2235,10 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               consolidator.bootstrapBacklogTimers()
               for (const family of AGY_CAPABLE_FAMILIES) syncAgyAgentForRoute({ family })
             }
-            return sendJson(res, 200, buildSnapshot())
+            return sendJson(res, 200, snapshot())
           }
           if (op !== 'model_catalog') storage.assertAvailable()
-          const managed = await trackOperation(handleDeskRequest(desk, body))
+          const managed = await trackOperation(handleDeskRequest(desk, body, { clientTimeZone }))
           if (managed !== null) return sendJson(res, 200, { ok: true, ...managed })
 
           if (op === 'model_catalog') {
@@ -2154,7 +2264,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               extraToolsEdited: body.extraToolsEdited,
             })
             if (!settingsStore.get().workspaceEnabled) await Promise.allSettled([...workspaceWrites])
-            return sendJson(res, 200, buildSnapshot())
+            return sendJson(res, 200, snapshot())
           }
 
           if (op === 'save_config') {
@@ -2163,7 +2273,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               expectedRevision: body.expectedRevision,
             })
             if (!settingsStore.get().workspaceEnabled) await Promise.allSettled([...workspaceWrites])
-            return sendJson(res, 200, buildSnapshot())
+            return sendJson(res, 200, snapshot())
           }
 
           if (op === 'family_detail') {
@@ -2171,6 +2281,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             return sendJson(res, 200, {
               ok: true,
               family,
+              effectiveTimeZone: resolveEffectiveTimeZone({ rootCtx: ctx, clientTimeZone }),
               overview: kb.getMeta(family, 'overview') ?? '',
               cards: kb.listCards(family),
               deletedHistory: kb.listCardHistory(family, { eventType: 'delete', limit: 15, excludeActiveRestored: true }),
@@ -2184,7 +2295,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             const family = sanitizeFamilyId(body.family)
             const result = await trackOperation(consolidator.consolidateFamily(family, { manual: true }))
             return sendJson(res, 200, {
-              ...buildSnapshot(),
+              ...snapshot(),
               consolidationResult: result,
             })
           }
@@ -2193,7 +2304,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
             const family = sanitizeFamilyId(body.family)
             const result = consolidator.resumeAutoConsolidation(family)
             return sendJson(res, 200, {
-              ...buildSnapshot(),
+              ...snapshot(),
               resumeResult: result,
             })
           }
@@ -2223,7 +2334,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               ok: true,
               card,
               cards: kb.listCards(family),
-              snapshot: buildSnapshot(),
+              snapshot: snapshot(),
             })
           }
 
@@ -2246,7 +2357,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               deleted,
               cards: kb.listCards(family),
               deletedHistory: kb.listCardHistory(family, { eventType: 'delete', limit: 15, excludeActiveRestored: true }),
-              snapshot: buildSnapshot(),
+              snapshot: snapshot(),
             })
           }
 
@@ -2258,7 +2369,7 @@ export function applyWithDependencies(ctx, rawConfig = {}, dependencies = {}) {
               restored,
               cards: kb.listCards(family),
               deletedHistory: kb.listCardHistory(family, { eventType: 'delete', limit: 15, excludeActiveRestored: true }),
-              snapshot: buildSnapshot(),
+              snapshot: snapshot(),
             })
           }
 

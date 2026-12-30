@@ -69,4 +69,4 @@ These copies are outside the memory library and don't move with it. If writing a
 ## DSH requirements and test coverage
 
 - Preset ID: `local-chat-kb`. Declared DSH version range: `>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-rc.1 <0.4.1-0`.
-- Offline tests on Windows x64 covered tool permissions and local file saving with DSH `0.3.0-rc.2`, `0.3.0-rc.5`, and `0.4.0-rc.1`. They did not cover other platforms or live provider accounts.
+- Offline tests on Windows x64 covered tool permissions and local file saving with DSH `0.3.0-rc.2`, `0.3.0-rc.5`, `0.4.0-rc.1`, and `0.4.0-rc.2`; cross-timezone calendar retrieval and local execution-host wrappers were tested offline on `0.4.0-rc.2`. Other platforms and live provider accounts were not tested.
