@@ -233,7 +233,7 @@ test('CM-01：东京对话时区与上海时区对照、热改、pre-step 当步
       return undefined
     },
   }
-  const stopConsHost = applyWithDependencies(hostCtx, { autoConsolidate: false }, hostDependencies(hostHome))
+  const stopConsHost = applyWithDependencies(hostCtx, { autoConsolidate: false }, { ...hostDependencies(hostHome), driveCheck: () => {} })
   try {
     const consSession = {
       id: 'cons-tokyo-sess',
@@ -646,7 +646,7 @@ test('CM-02：私有工具 host 语义声明、switch/parameter/prefix 本机包
 
   let workspaceEnabledVal = true
   const volatileWorkspace = { get: () => workspaceEnabledVal }
-  stopPlugin = applyWithDependencies(rootCtx, { autoConsolidate: false, workspaceEnabled: volatileWorkspace }, hostDependencies(home))
+  stopPlugin = applyWithDependencies(rootCtx, { autoConsolidate: false, workspaceEnabled: volatileWorkspace }, { ...hostDependencies(home), driveCheck: () => {} })
 
   sessionRef = {
     id: 'sess-cm02',
@@ -817,7 +817,7 @@ test('CM-02 真实宿主：挂载 @deepseek-ai/dsh-exec-host-policy (switch/para
     const workspace = join(root, 'workspace')
     mkdirSync(home, { recursive: true })
     mkdirSync(workspace, { recursive: true })
-    const deps = hostDependencies(home)
+    const deps = { ...hostDependencies(home), driveCheck: () => {} }
     const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, DSH_HOME: process.env.DSH_HOME, DSH_STATE_DIR: process.env.DSH_STATE_DIR }
     Object.assign(process.env, { HOME: home, USERPROFILE: home, DSH_HOME: join(home, '.dsh'), DSH_STATE_DIR: join(home, '.state') })
     assert.equal(homedir(), home)
