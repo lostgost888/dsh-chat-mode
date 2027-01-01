@@ -2901,7 +2901,7 @@ window.__ModuleLoader__.load({
     }
 
     exports.name = 'dsh-chat-mode-client'
-    exports.inject = ['slots']
+    exports.inject = ['slots', 'locale']
     exports.apply = apply
     return module.exports
   },

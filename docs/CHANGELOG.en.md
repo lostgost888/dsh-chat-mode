@@ -2,6 +2,10 @@
 
 [简体中文](../CHANGELOG.md) · [Project home](README.en.md)
 
+## 0.4.3 · 2027-01-01
+
+- Fixed an issue that could leave the DSH Settings dialog with a title but no navigation or content when the plugin was enabled. The settings entry and the main, sidebar, and floating memory library views now have access to the UI language. No memory library reset or migration is needed.
+
 ## 0.4.2 · 2026-12-30
 
 - Fixed a bug where changing the time zone and turning the page could skip some conversations or images in a date search. The memory library now takes you back to page 1 and tells you why.

@@ -107,8 +107,12 @@ test('管理台注册一级正文和右栏导航，并调用宿主浮动/停靠�
   const calls = []
   const cleanups = []
   let guide
+  const locale = { getSnapshot: () => ({ active: 'en' }) }
   const ctx = {
-    locale: { getSnapshot: () => ({ active: 'en' }) },
+    get locale() {
+      assert.ok(f.plugin.inject.includes('locale'), 'cannot get property "locale" without inject')
+      return locale
+    },
     slots: {
       entries: () => [{ id: 'chat-mode' }],
       inject(_name, register) { return register() },
@@ -130,6 +134,7 @@ test('管理台注册一级正文和右栏导航，并调用宿主浮动/停靠�
   assert.ok(registered.has('plugins.bundle.config/@lostgost/dsh-chat-mode'))
   const main = registered.get('main/local-chat-kb-desk').component()
   assert.equal(main.props.layout, 'main')
+  assert.equal(main.props.locale, locale)
   assert.equal(guide.kind, 'local-chat-kb-desk')
   assert.equal(guide.title('sidebar://local-chat-kb-desk'), '记忆库')
   assert.equal(guide.guide[0].title(), '记忆库')
@@ -140,10 +145,12 @@ test('管理台注册一级正文和右栏导航，并调用宿主浮动/停靠�
   f.setDeskDraft('grok:turn:7', { base: '7:v1', fields: { userText: '未保存' } })
   const docked = sidebar({ ...base, useTabInfo: () => ({ panel: { id: 'dock-1', isFloating: false }, tab: { id: 'native-tab', visible: true } }) })
   assert.equal(docked.type, main.type)
+  assert.equal(docked.props.locale, locale)
   assert.equal(docked.props.activeRoute.sessionId, 'session-a')
   docked.props.windowAction()
   const floating = sidebar({ ...base, useTabInfo: () => ({ panel: { id: 'float-1', isFloating: true }, tab: { id: 'native-tab', visible: true } }) })
   assert.equal(floating.type, main.type)
+  assert.equal(floating.props.locale, locale)
   assert.equal(floating.props.layout, 'float')
   floating.props.windowAction()
   const settings = f.mount(f.DeskSettingsEntry)({ scope: f.scope, close() { calls.push(['close-settings']) } })

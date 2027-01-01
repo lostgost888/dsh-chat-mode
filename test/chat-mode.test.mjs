@@ -1072,12 +1072,12 @@ test('4. Host integration contract: `{ agent }` payload, preset switch attach/de
   }
 })
 
-test('5. Client module, dynamic settings.section slot, and static metadata integrity', async () => {
+test('5. Client module, dynamic settings.section slot, and static metadata integrity', async t => {
   const pkg = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(PKG_ROOT, 'locale', 'zh.json'), 'utf8'))
   const en = JSON.parse(readFileSync(join(PKG_ROOT, 'locale', 'en.json'), 'utf8'))
   assert.equal(pkg.name, '@lostgost/dsh-chat-mode')
-  assert.equal(pkg.version, '0.4.2')
+  assert.equal(pkg.version, '0.4.3')
   assert.ok(pkg.files.includes('src/timezone.js'))
   assert.equal(Object.hasOwn(pkg, 'private'), false)
   assert.equal(pkg.license, 'MIT')
@@ -1109,6 +1109,11 @@ test('5. Client module, dynamic settings.section slot, and static metadata integ
   assert.equal(pkg.files.some(path => /^(?:docs|test)(?:\/\*|$)|preview|DETAIL\.zh/.test(path)), false)
 
   let loadedPayload = null
+  const previousWindow = globalThis.window
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  })
   globalThis.window = {
     __ModuleLoader__: {
       load(payload) {
@@ -1116,12 +1121,8 @@ test('5. Client module, dynamic settings.section slot, and static metadata integ
       },
     },
   }
-  let navEnabled = false
-  globalThis.fetch = async () => ({
-    ok: true,
-    status: 200,
-    text: async () => JSON.stringify({ ok: true, settings: { showSettingsNav: navEnabled } }),
-  })
+  const state = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', () => state.promise)
 
   await import(`../client.js?v=${Date.now()}`)
   assert.ok(loadedPayload)
@@ -1140,7 +1141,13 @@ test('5. Client module, dynamic settings.section slot, and static metadata integ
   })
 
   const activeRegistrations = new Set()
+  let active = 'zh'
+  const locale = { getSnapshot: () => ({ active }) }
   clientMod.apply({
+    get locale() {
+      assert.ok(clientMod.inject.includes('locale'), 'cannot get property "locale" without inject')
+      return locale
+    },
     slots: {
       entries: () => [],
       inject(_name, cb) {
@@ -1154,8 +1161,19 @@ test('5. Client module, dynamic settings.section slot, and static metadata integ
     },
   })
 
-  // Wait microtask for initial `showSettingsNav: false` fetch to settle
-  await new Promise(r => setTimeout(r, 20))
+  // The settings shell can resolve the label before the initial state request completes.
+  assert.ok(clientMod.inject.includes('slots'))
+  const nav = [...activeRegistrations].find(r => r.opts.id === 'local-chat-kb-settings')
+  assert.equal(nav.opts.name, 'settings.section')
+  assert.equal(nav.opts.label(), '对话模式（本地记忆）')
+  active = 'en'
+  assert.equal(nav.opts.label(), 'Chat (Local Memory)')
+  active = 'zh-CN'
+  assert.equal(nav.opts.label(), '对话模式（本地记忆）')
+  assert.ok(clientMod.inject.includes('locale'))
+
+  state.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, settings: { showSettingsNav: false } }) })
+  await new Promise(resolve => setImmediate(resolve))
   const activeSlotNames = [...activeRegistrations].map(r => r.opts.name)
   assert.ok(activeSlotNames.includes('plugins.bundle.config'))
   assert.ok(!activeSlotNames.includes('settings.section'), '`showSettingsNav: false` must dynamically unmount settings.section!')
